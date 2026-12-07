@@ -128,6 +128,7 @@ void test_core_types() {
     CHECK(oss.str() == "[1, \"a\", true, null]");
 }
 
+#if CONFIG_HAS_YAML
 void test_yaml_parse_and_roundtrip(const TempDir& tmp) {
     using namespace config;
 
@@ -220,6 +221,48 @@ nested:
         CHECK(read_res->at("empty_str").is_string());
     }
 
+    // Pure JSON output via write_json_file, dump_json, and YamlWriteOptions{.json = true}
+    Value json_doc = original;
+    json_doc["escaped"] = "line1\n\"quote\"\t\\ctrl\x01";
+    json_doc["empty_arr"] = Array{};
+    json_doc["empty_obj"] = Object{};
+
+    const auto json_path = tmp.path / "roundtrip.json";
+    CHECK(write_json_file(json_path, json_doc).has_value());
+    auto json_back = read_yaml_file(json_path);
+    CHECK(json_back.has_value());
+    if (json_back) {
+        CHECK(*json_back == json_doc);
+        CHECK(json_back->at("ratio").is_float());
+        CHECK(json_back->at("escaped").as_string() == "line1\n\"quote\"\t\\ctrl\x01");
+    }
+
+    // YamlWriteOptions{.json = true} matches dump_json()
+    const auto json_via_yaml_path = tmp.path / "via_yaml.json";
+    CHECK(write_yaml_file(json_via_yaml_path, json_doc, YamlWriteOptions{.indent = 2, .json = true}).has_value());
+    auto json_via_yaml_back = read_yaml_file(json_via_yaml_path);
+    CHECK(json_via_yaml_back.has_value() && *json_via_yaml_back == json_doc);
+
+    // Compact JSON (indent = 0)
+    auto compact_json = dump_json(Object{{"a", 1}, {"b", Array{true, nullptr}}}, JsonWriteOptions{.indent = 0});
+    CHECK(compact_json.has_value());
+    if (compact_json) {
+        CHECK(*compact_json == "{\"a\":1,\"b\":[true,null]}\n");
+    }
+
+    // Strict RFC 8259: NaN and +/-Inf are rejected with exact path
+    auto nan_json = dump_json(Object{{"metrics", Object{{"bad", std::numeric_limits<double>::quiet_NaN()}}}});
+    CHECK(!nan_json.has_value());
+    CHECK(nan_json.error().code == Error::Code::UnsupportedValue);
+    CHECK(nan_json.error().path == "metrics.bad");
+
+    auto inf_json = dump_yaml(
+        Object{{"limit", std::numeric_limits<double>::infinity()}},
+        YamlWriteOptions{.json = true});
+    CHECK(!inf_json.has_value());
+    CHECK(inf_json.error().code == Error::Code::UnsupportedValue);
+    CHECK(inf_json.error().path == "limit");
+
     // Error handling tests
     auto missing = read_yaml_file(tmp.path / "does_not_exist.yaml");
     CHECK(!missing.has_value());
@@ -229,7 +272,9 @@ nested:
     CHECK(!bad_yaml.has_value());
     CHECK(bad_yaml.error().code == Error::Code::Parse);
 }
+#endif // CONFIG_HAS_YAML
 
+#if CONFIG_HAS_LIBCONFIG
 void test_libconfig_parse_and_roundtrip(const TempDir& tmp) {
     using namespace config;
 
@@ -345,7 +390,9 @@ nested = {
     CHECK(syntax_err.error().code == Error::Code::Parse);
     CHECK(syntax_err.error().line > 0);
 }
+#endif // CONFIG_HAS_LIBCONFIG
 
+#if CONFIG_HAS_TOML
 void test_toml_parse_and_roundtrip(const TempDir& tmp) {
     using namespace config;
 
@@ -472,9 +519,11 @@ sku = 284758393
     CHECK(syntax_err.error().code == Error::Code::Parse);
     CHECK(syntax_err.error().line > 0);
 }
+#endif // CONFIG_HAS_TOML
 
 void test_cross_format_conversion(const TempDir& tmp) {
     using namespace config;
+    (void)tmp;
 
     Value doc = Object{
         {"service", Object{
@@ -486,32 +535,48 @@ void test_cross_format_conversion(const TempDir& tmp) {
         }},
     };
 
-    const auto yaml_path = tmp.path / "cross.yaml";
-    const auto cfg_path = tmp.path / "cross.cfg";
-    const auto toml_path = tmp.path / "cross.toml";
+    Value current = doc;
 
-    CHECK(write_yaml_file(yaml_path, doc).has_value());
-    auto from_yaml = read_yaml_file(yaml_path);
-    CHECK(from_yaml.has_value());
-    if (!from_yaml) {
-        return;
+#if CONFIG_HAS_YAML
+    {
+        const auto yaml_path = tmp.path / "cross.yaml";
+        CHECK(write_yaml_file(yaml_path, current).has_value());
+        auto from_yaml = read_yaml_file(yaml_path);
+        CHECK(from_yaml.has_value());
+        if (!from_yaml) {
+            return;
+        }
+        current = std::move(*from_yaml);
     }
+#endif
 
-    CHECK(write_libconfig_file(cfg_path, *from_yaml).has_value());
-    auto from_cfg = read_libconfig_file(cfg_path);
-    CHECK(from_cfg.has_value());
-    if (!from_cfg) {
-        return;
+#if CONFIG_HAS_LIBCONFIG
+    {
+        const auto cfg_path = tmp.path / "cross.cfg";
+        CHECK(write_libconfig_file(cfg_path, current).has_value());
+        auto from_cfg = read_libconfig_file(cfg_path);
+        CHECK(from_cfg.has_value());
+        if (!from_cfg) {
+            return;
+        }
+        current = std::move(*from_cfg);
     }
+#endif
 
-    CHECK(write_toml_file(toml_path, *from_cfg).has_value());
-    auto from_toml = read_toml_file(toml_path);
-    CHECK(from_toml.has_value());
-    if (!from_toml) {
-        return;
+#if CONFIG_HAS_TOML
+    {
+        const auto toml_path = tmp.path / "cross.toml";
+        CHECK(write_toml_file(toml_path, current).has_value());
+        auto from_toml = read_toml_file(toml_path);
+        CHECK(from_toml.has_value());
+        if (!from_toml) {
+            return;
+        }
+        current = std::move(*from_toml);
     }
+#endif
 
-    CHECK(*from_toml == doc);
+    CHECK(current == doc);
 }
 
 void write_text_file(const std::filesystem::path& path, std::string_view text) {
@@ -521,6 +586,11 @@ void write_text_file(const std::filesystem::path& path, std::string_view text) {
 
 void test_auto_detect_io(const TempDir& tmp) {
     using namespace config;
+
+    // Runtime feature query matches compile-time feature macros
+    CHECK(is_format_supported(Format::Yaml) == (CONFIG_HAS_YAML != 0));
+    CHECK(is_format_supported(Format::Libconfig) == (CONFIG_HAS_LIBCONFIG != 0));
+    CHECK(is_format_supported(Format::Toml) == (CONFIG_HAS_TOML != 0));
 
     // Extension detection (case-insensitive)
     CHECK(detect_format("a.yaml") == Format::Yaml);
@@ -543,23 +613,46 @@ void test_auto_detect_io(const TempDir& tmp) {
         }},
     };
 
-    // By recognized extension
+    // By recognized extension (and disabled-format error reporting)
     const auto yaml_path = tmp.path / "auto.yml";
     const auto json_path = tmp.path / "auto.json";
     const auto cfg_path = tmp.path / "auto.cfg";
     const auto toml_path = tmp.path / "auto.toml";
 
-    CHECK(write_yaml_file(yaml_path, expected).has_value());
+    write_text_file(yaml_path, "server:\n  host: localhost\n  port: 8080\n");
     write_text_file(json_path, R"({"server": {"host": "localhost", "port": 8080}})");
-    CHECK(write_libconfig_file(cfg_path, expected).has_value());
-    CHECK(write_toml_file(toml_path, expected).has_value());
+    write_text_file(cfg_path, "server = { host = \"localhost\"; port = 8080; };\n");
+    write_text_file(toml_path, "[server]\nhost = \"localhost\"\nport = 8080\n");
 
+#if CONFIG_HAS_YAML
     CHECK(read_file(yaml_path) == expected);
     CHECK(read_file(json_path) == expected);
-    CHECK(read_file(cfg_path) == expected);
-    CHECK(read_file(toml_path) == expected);
+#else
+    {
+        auto r = read_file(yaml_path);
+        CHECK(!r.has_value() && r.error().code == Error::Code::UnsupportedValue);
+    }
+#endif
 
-    // Extensionless / unknown extension probing for all formats
+#if CONFIG_HAS_LIBCONFIG
+    CHECK(read_file(cfg_path) == expected);
+#else
+    {
+        auto r = read_file(cfg_path);
+        CHECK(!r.has_value() && r.error().code == Error::Code::UnsupportedValue);
+    }
+#endif
+
+#if CONFIG_HAS_TOML
+    CHECK(read_file(toml_path) == expected);
+#else
+    {
+        auto r = read_file(toml_path);
+        CHECK(!r.has_value() && r.error().code == Error::Code::UnsupportedValue);
+    }
+#endif
+
+    // Extensionless / unknown extension probing for enabled formats
     const auto unknown_toml = tmp.path / "settings_toml";
     const auto unknown_cfg = tmp.path / "settings_cfg.dat";
     const auto unknown_yaml = tmp.path / "settings_yaml.txt";
@@ -570,48 +663,68 @@ void test_auto_detect_io(const TempDir& tmp) {
     write_text_file(unknown_yaml, "server:\n  host: localhost\n  port: 8080\n");
     write_text_file(unknown_json, R"({"server": {"host": "localhost", "port": 8080}})");
 
+#if CONFIG_HAS_TOML
     CHECK(read_file(unknown_toml) == expected);
+    CHECK(parse_any("[server]\nhost = \"localhost\"\nport = 8080\n") == expected);
+#endif
+#if CONFIG_HAS_LIBCONFIG
     CHECK(read_file(unknown_cfg) == expected);
+    CHECK(parse_any("server = { host = \"localhost\"; port = 8080; };") == expected);
+#endif
+#if CONFIG_HAS_YAML
     CHECK(read_file(unknown_yaml) == expected);
     CHECK(read_file(unknown_json) == expected);
+    CHECK(parse_any("server:\n  host: localhost\n  port: 8080\n") == expected);
+    CHECK(parse_any(R"({"server": {"host": "localhost", "port": 8080}})") == expected);
+#endif
 
     // Mismatched extension: TOML inside a .conf file
+#if CONFIG_HAS_TOML
     const auto mismatched = tmp.path / "actually_toml.conf";
     write_text_file(mismatched, "[server]\nhost = \"localhost\"\nport = 8080\n");
 
     auto strict_res = read_file(mismatched); // strict_extension = true by default
     CHECK(!strict_res.has_value());
+#if CONFIG_HAS_LIBCONFIG
     CHECK(strict_res.error().code == Error::Code::Parse);
+#else
+    CHECK(strict_res.error().code == Error::Code::UnsupportedValue);
+#endif
 
     auto fallback_res = read_file(mismatched, AutoReadOptions{.strict_extension = false});
     CHECK(fallback_res.has_value());
     if (fallback_res) {
         CHECK(*fallback_res == expected);
     }
+#endif
 
     // Malformed inputs must NOT silently parse as a bare YAML string during probing
     const auto broken_unknown = tmp.path / "broken.txt";
     write_text_file(broken_unknown, "a = [1, 2\n");
     auto broken_res = read_file(broken_unknown);
     CHECK(!broken_res.has_value());
+#if CONFIG_HAS_YAML || CONFIG_HAS_LIBCONFIG || CONFIG_HAS_TOML
     CHECK(broken_res.error().code == Error::Code::Parse);
+#else
+    CHECK(broken_res.error().code == Error::Code::UnsupportedValue);
+#endif
 
     auto broken_cfg_like = parse_any("a = ;");
     CHECK(!broken_cfg_like.has_value());
+#if CONFIG_HAS_YAML || CONFIG_HAS_LIBCONFIG || CONFIG_HAS_TOML
     CHECK(broken_cfg_like.error().code == Error::Code::Parse);
+#else
+    CHECK(broken_cfg_like.error().code == Error::Code::UnsupportedValue);
+#endif
 
-    // Opting into allow_yaml_scalar_fallback accepts bare scalars
+    // Opting into allow_yaml_scalar_fallback accepts bare scalars when YAML is enabled
+#if CONFIG_HAS_YAML
     auto scalar_res = parse_any("hello world", AutoReadOptions{.allow_yaml_scalar_fallback = true});
     CHECK(scalar_res.has_value());
     if (scalar_res) {
         CHECK(scalar_res->as_string() == "hello world");
     }
-
-    // parse_any across formats
-    CHECK(parse_any("[server]\nhost = \"localhost\"\nport = 8080\n") == expected);
-    CHECK(parse_any("server = { host = \"localhost\"; port = 8080; };") == expected);
-    CHECK(parse_any("server:\n  host: localhost\n  port: 8080\n") == expected);
-    CHECK(parse_any(R"({"server": {"host": "localhost", "port": 8080}})") == expected);
+#endif
 
     // Missing file and directory return FileIO
     auto missing = read_file(tmp.path / "nonexistent_file");
@@ -789,19 +902,223 @@ void test_value_conversions() {
     CHECK(!(Value{Object{{"a", 1}}}.to_string().has_value()));
 }
 
+enum class LogMode : int {
+    Quiet = 0,
+    Normal = 1,
+    Verbose = 2,
+};
+
+struct TlsSettings {
+    bool enabled = false;
+    std::optional<std::string> cert_path;
+
+    template <class Archive>
+    void serialize(Archive& ar, unsigned int /*version*/) {
+        ar & BOOST_NVP(enabled);
+        ar & BOOST_NVP(cert_path);
+    }
+
+    bool operator==(const TlsSettings&) const = default;
+};
+
+struct AppConfig {
+    std::string name = "default-app";
+    std::uint16_t port = 8080;
+    double timeout = 1.5;
+    LogMode mode = LogMode::Normal;
+    TlsSettings tls{};
+    std::vector<std::string> endpoints;
+    std::vector<bool> flags;
+    std::array<int, 3> retries{1, 2, 3};
+    std::map<std::string, int> limits;
+    std::pair<std::string, int> primary{"main", 1};
+
+    template <class Archive>
+    void serialize(Archive& ar, unsigned int /*version*/) {
+        ar & BOOST_NVP(name);
+        ar & boost::make_nvp("listen_port", port);
+        ar & BOOST_NVP(timeout);
+        ar & BOOST_NVP(mode);
+        ar & BOOST_NVP(tls);
+        ar & BOOST_NVP(endpoints);
+        ar & BOOST_NVP(flags);
+        ar & BOOST_NVP(retries);
+        ar & BOOST_NVP(limits);
+        ar & BOOST_NVP(primary);
+    }
+
+    bool operator==(const AppConfig&) const = default;
+};
+
+struct Point2D {
+    double x = 0.0;
+    double y = 0.0;
+
+    bool operator==(const Point2D&) const = default;
+};
+
+template <class Archive>
+void serialize(Archive& ar, Point2D& p, unsigned int /*version*/) {
+    ar & p.x;
+    ar & p.y;
+}
+
+void test_boost_serialization_conversion(const TempDir& tmp) {
+    using namespace config;
+
+    AppConfig original{
+        .name = "gateway",
+        .port = 9090,
+        .timeout = 2.5,
+        .mode = LogMode::Verbose,
+        .tls = TlsSettings{.enabled = true, .cert_path = "/etc/ssl/cert.pem"},
+        .endpoints = {"/health", "/metrics"},
+        .flags = {true, false, true},
+        .retries = {1, 5, 10},
+        .limits = {{"burst", 100}, {"steady", 25}},
+        .primary = {"edge", 42},
+    };
+
+    // to_value -> check structure -> from_value round-trip
+    Value val = to_value(original);
+    CHECK(val.is_object());
+    CHECK(val["name"].as_string() == "gateway");
+    CHECK(val["listen_port"].as_int() == 9090);
+    CHECK(val["tls.enabled"].as_bool() == true);
+    CHECK(val["tls.cert_path"].as_string() == "/etc/ssl/cert.pem");
+    CHECK(val["endpoints[1]"].as_string() == "/metrics");
+    CHECK(val["limits.burst"].as_int() == 100);
+
+    auto restored = from_value<AppConfig>(val);
+    CHECK(restored.has_value());
+    if (restored) {
+        CHECK(*restored == original);
+    }
+
+    // Round-trip through YAML file
+    (void)tmp;
+#if CONFIG_HAS_YAML
+    const auto yaml_path = tmp.path / "app_cfg.yaml";
+    CHECK(write_yaml_file(yaml_path, val).has_value());
+    auto from_yaml = read_file(yaml_path);
+    CHECK(from_yaml.has_value());
+    if (from_yaml) {
+        auto parsed_cfg = from_value<AppConfig>(*from_yaml);
+        CHECK(parsed_cfg.has_value());
+        if (parsed_cfg) {
+            CHECK(*parsed_cfg == original);
+        }
+    }
+#endif
+
+    // omit_null_optionals allows direct TOML round-trip even when optional is empty
+    AppConfig no_cert = original;
+    no_cert.tls.cert_path = std::nullopt;
+
+    Value val_with_null = to_value(no_cert);
+    CHECK(val_with_null["tls.cert_path"].is_null());
+
+    Value val_omitted = to_value(no_cert, ToValueOptions{.omit_null_optionals = true});
+    CHECK(!val_omitted.contains("tls.cert_path"));
+
+#if CONFIG_HAS_TOML
+    const auto toml_path = tmp.path / "app_cfg.toml";
+    CHECK(write_toml_file(toml_path, val_omitted).has_value());
+    auto from_toml = read_file(toml_path);
+    CHECK(from_toml.has_value());
+    if (from_toml) {
+        auto parsed_cfg = from_value<AppConfig>(*from_toml);
+        CHECK(parsed_cfg.has_value());
+        if (parsed_cfg) {
+            CHECK(*parsed_cfg == no_cert);
+        }
+    }
+#endif
+
+    // Missing fields: allow_missing_fields = true preserves defaults; false fails with path
+    Value partial = Object{
+        {"listen_port", 443},
+        {"tls", Object{{"enabled", true}}},
+    };
+
+    AppConfig with_defaults;
+    with_defaults.name = "keep-me";
+    CHECK(from_value(partial, with_defaults).has_value());
+    CHECK(with_defaults.name == "keep-me");
+    CHECK(with_defaults.port == 443);
+    CHECK(with_defaults.tls.enabled == true);
+    CHECK(!with_defaults.tls.cert_path.has_value());
+
+    auto strict_missing = from_value<AppConfig>(partial, FromValueOptions{.allow_missing_fields = false});
+    CHECK(!strict_missing.has_value());
+    CHECK(strict_missing.error().code == Error::Code::InvalidStructure);
+    CHECK(strict_missing.error().path == "name");
+
+    // Lenient scalar conversions vs strict type checking
+    Value stringy = Object{
+        {"listen_port", "8443"},
+        {"timeout", "3.5"},
+        {"tls", Object{{"enabled", "yes"}}},
+    };
+    auto strict_types = from_value<AppConfig>(stringy);
+    CHECK(!strict_types.has_value());
+    CHECK(strict_types.error().code == Error::Code::TypeError);
+    CHECK(strict_types.error().path == "listen_port");
+
+    auto lenient_types = from_value<AppConfig>(stringy, FromValueOptions{.lenient_scalars = true});
+    CHECK(lenient_types.has_value());
+    if (lenient_types) {
+        CHECK(lenient_types->port == 8443);
+        CHECK(lenient_types->timeout == 3.5);
+        CHECK(lenient_types->tls.enabled == true);
+    }
+
+    // Integral range checking (uint16_t rejects out-of-range values)
+    Value bad_port = Object{{"listen_port", 70000}};
+    auto range_err = from_value<AppConfig>(bad_port);
+    CHECK(!range_err.has_value());
+    CHECK(range_err.error().code == Error::Code::TypeError);
+    CHECK(range_err.error().path == "listen_port");
+
+    // std::array size mismatch
+    Value bad_retries = Object{{"retries", Array{1, 2}}};
+    auto size_err = from_value<AppConfig>(bad_retries);
+    CHECK(!size_err.has_value());
+    CHECK(size_err.error().code == Error::Code::InvalidStructure);
+    CHECK(size_err.error().path == "retries");
+
+    // Non-intrusive free serialize() using positional fields (no NVP -> Array)
+    Point2D pt{.x = 1.5, .y = -2.25};
+    Value pt_val = to_value(pt);
+    CHECK(pt_val.is_array());
+    CHECK(pt_val.size() == 2);
+    auto pt_back = from_value<Point2D>(pt_val);
+    CHECK(pt_back.has_value());
+    if (pt_back) {
+        CHECK(*pt_back == pt);
+    }
+}
+
 } // namespace
 
 int main() {
     TempDir tmp;
 
     test_core_types();
+#if CONFIG_HAS_YAML
     test_yaml_parse_and_roundtrip(tmp);
+#endif
+#if CONFIG_HAS_LIBCONFIG
     test_libconfig_parse_and_roundtrip(tmp);
+#endif
+#if CONFIG_HAS_TOML
     test_toml_parse_and_roundtrip(tmp);
+#endif
     test_cross_format_conversion(tmp);
     test_auto_detect_io(tmp);
     test_complex_path_indexing();
     test_value_conversions();
+    test_boost_serialization_conversion(tmp);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " check(s) failed.\n";

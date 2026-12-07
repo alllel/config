@@ -19,10 +19,11 @@ Use the umbrella header `config/config.hpp` to include all types and I/O interfa
 ## Requirements
 
 - C++23 compiler (GCC 14+ / Clang 17+)
-- CMake 3.25+ and `pkg-config`
-- `yaml-cpp`
-- `libconfig++`
-- `toml++` (`tomlplusplus`)
+- CMake 3.25+
+- Optional format libraries (auto-detected via `pkg-config`; at least one is required):
+  - `yaml-cpp` (YAML / JSON support)
+  - `libconfig++` (libconfig support)
+  - `toml++` / `tomlplusplus` (TOML support)
 
 ## Building & Testing
 
@@ -33,8 +34,13 @@ ctest --test-dir build --output-on-failure
 ```
 
 CMake options:
+- `CONFIG_WITH_YAML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable YAML support.
+- `CONFIG_WITH_LIBCONFIG` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable libconfig support.
+- `CONFIG_WITH_TOML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable TOML support.
 - `CONFIG_BUILD_TOOLS` (default `ON`) — builds the `config_convert` CLI tool.
-- `CONFIG_BUILD_TESTS` (default `ON`) — builds and registers `config_tests`.
+- `CONFIG_BUILD_TESTS` (default `ON`) — builds and registers unit tests.
+
+Enabled backends are exposed at compile time via `CONFIG_HAS_YAML`, `CONFIG_HAS_LIBCONFIG`, and `CONFIG_HAS_TOML` (`config/features.hpp`), and at runtime via `config::is_format_supported(config::Format)`.
 
 ## Library Usage Examples
 
@@ -233,11 +239,68 @@ auto cfg_res = config::write_libconfig_file("output.cfg", *doc, {
     .null_policy = config::LibconfigNullPolicy::EmptyString,
 });
 
+// Write as pure JSON (pretty-printed, or indent = 0 for compact)
+auto json_res = config::write_json_file("output.json", *doc);
+// Or via YamlWriteOptions:
+// auto json_res = config::write_yaml_file("output.json", *doc, {.indent = 2, .json = true});
+
 // Dump directly to std::string
 if (auto yaml_text = config::dump_yaml(*doc)) {
     std::cout << *yaml_text;
 }
+if (auto json_text = config::dump_json(*doc, {.indent = 0})) {
+    std::cout << *json_text;
+}
 ```
+
+### Converting Structs (`boost::serialization`-Compatible)
+
+`config/serialization.hpp` (also included by `config/config.hpp`) provides `config::to_value()` and `config::from_value()` for structs that implement a public `serialize(Archive&, unsigned int)` method (or ADL free function). It uses `<boost/core/nvp.hpp>` when Boost headers are installed, and falls back to a built-in compatible `boost::nvp` / `BOOST_NVP` definition when Boost is not available (no Boost dependency is added):
+
+```cpp
+#include "config/config.hpp"
+
+#include <iostream>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct ServerConfig {
+    std::string host = "127.0.0.1";
+    std::uint16_t port = 8080;
+    bool tls = false;
+    std::optional<std::string> cert_path;
+    std::vector<std::string> endpoints;
+
+    template <class Archive>
+    void serialize(Archive& ar, unsigned int /*version*/) {
+        ar & BOOST_NVP(host);
+        ar & BOOST_NVP(port);
+        ar & BOOST_NVP(tls);
+        ar & BOOST_NVP(cert_path);
+        ar & BOOST_NVP(endpoints);
+    }
+};
+
+int main() {
+    // Struct -> config::Value -> TOML (omitting empty std::optional fields)
+    ServerConfig out{.host = "0.0.0.0", .port = 9090, .endpoints = {"/health"}};
+    config::Value val = config::to_value(out, {.omit_null_optionals = true});
+    (void)config::write_toml_file("server.toml", val);
+
+    // File -> config::Value -> Struct (missing fields keep struct defaults by default)
+    if (auto doc = config::read_file("server.toml")) {
+        auto parsed = config::from_value<ServerConfig>(*doc);
+        if (!parsed) {
+            std::cerr << parsed.error().format() << '\n';
+            return 1;
+        }
+        std::cout << parsed->host << ':' << parsed->port << '\n';
+    }
+}
+```
+
+`FromValueOptions` also supports `allow_missing_fields = false` (require all non-optional fields) and `lenient_scalars = true` (e.g. parse `"9090"` as `int` or `"yes"` as `bool`).
 
 ## `config_convert` CLI Utility
 
@@ -246,6 +309,8 @@ if (auto yaml_text = config::dump_yaml(*doc)) {
 ```bash
 # Convert files between formats
 ./build/config_convert -t toml input.yaml
+./build/config_convert -t json input.yaml
+./build/config_convert -t json --compact input.toml
 ./build/config_convert -t libconfig input.toml
 ./build/config_convert -t yaml input.ini
 

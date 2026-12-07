@@ -29,6 +29,14 @@ std::string_view format_name(Format fmt) noexcept {
     return "unknown";
 }
 
+[[maybe_unused]] Error make_disabled_error(Format fmt, const std::string& path = {}) {
+    return Error{
+        .code = Error::Code::UnsupportedValue,
+        .message = std::string(format_name(fmt)) + " support is not enabled in this build",
+        .path = path,
+    };
+}
+
 bool is_acceptable_yaml_fallback(const Value& value, const AutoReadOptions& options) noexcept {
     if (options.allow_yaml_scalar_fallback) {
         return true;
@@ -37,10 +45,26 @@ bool is_acceptable_yaml_fallback(const Value& value, const AutoReadOptions& opti
 }
 
 std::expected<Value, Error> parse_with_format(std::string_view content, Format fmt) {
+    (void)content;
     switch (fmt) {
-        case Format::Yaml:      return parse_yaml(content);
-        case Format::Libconfig: return parse_libconfig(content);
-        case Format::Toml:      return parse_toml(content);
+        case Format::Yaml:
+#if CONFIG_HAS_YAML
+            return parse_yaml(content);
+#else
+            return std::unexpected(make_disabled_error(fmt));
+#endif
+        case Format::Libconfig:
+#if CONFIG_HAS_LIBCONFIG
+            return parse_libconfig(content);
+#else
+            return std::unexpected(make_disabled_error(fmt));
+#endif
+        case Format::Toml:
+#if CONFIG_HAS_TOML
+            return parse_toml(content);
+#else
+            return std::unexpected(make_disabled_error(fmt));
+#endif
     }
     return std::unexpected(Error{
         .code = Error::Code::UnsupportedValue,
@@ -51,6 +75,14 @@ std::expected<Value, Error> parse_with_format(std::string_view content, Format f
 Error combine_errors(
     const std::vector<std::pair<Format, Error>>& failures,
     const std::string& path) {
+    if (failures.empty()) {
+        return Error{
+            .code = Error::Code::UnsupportedValue,
+            .message = "No configuration format backends are enabled in this build",
+            .path = path,
+        };
+    }
+
     std::ostringstream oss;
     oss << "Failed to parse configuration as any supported format (";
     for (std::size_t i = 0; i < failures.size(); ++i) {
@@ -76,6 +108,15 @@ constexpr std::array<Format, 3> kProbeOrder = {
 
 } // namespace
 
+bool is_format_supported(Format format) noexcept {
+    switch (format) {
+        case Format::Yaml:      return CONFIG_HAS_YAML != 0;
+        case Format::Libconfig: return CONFIG_HAS_LIBCONFIG != 0;
+        case Format::Toml:      return CONFIG_HAS_TOML != 0;
+    }
+    return false;
+}
+
 std::optional<Format> detect_format(const std::filesystem::path& path) {
     const std::string ext = to_lower_ascii(path.extension().string());
 
@@ -95,9 +136,24 @@ std::expected<Value, Error> read_file(
     const std::filesystem::path& path,
     Format format) {
     switch (format) {
-        case Format::Yaml:      return read_yaml_file(path);
-        case Format::Libconfig: return read_libconfig_file(path);
-        case Format::Toml:      return read_toml_file(path);
+        case Format::Yaml:
+#if CONFIG_HAS_YAML
+            return read_yaml_file(path);
+#else
+            return std::unexpected(make_disabled_error(format, path.string()));
+#endif
+        case Format::Libconfig:
+#if CONFIG_HAS_LIBCONFIG
+            return read_libconfig_file(path);
+#else
+            return std::unexpected(make_disabled_error(format, path.string()));
+#endif
+        case Format::Toml:
+#if CONFIG_HAS_TOML
+            return read_toml_file(path);
+#else
+            return std::unexpected(make_disabled_error(format, path.string()));
+#endif
     }
     return std::unexpected(Error{
         .code = Error::Code::UnsupportedValue,
@@ -146,7 +202,7 @@ std::expected<Value, Error> read_file(
     }
 
     for (Format fmt : kProbeOrder) {
-        if (detected && fmt == *detected) {
+        if ((detected && fmt == *detected) || !is_format_supported(fmt)) {
             continue;
         }
 
@@ -178,6 +234,10 @@ std::expected<Value, Error> parse_any(
     std::vector<std::pair<Format, Error>> failures;
 
     for (Format fmt : kProbeOrder) {
+        if (!is_format_supported(fmt)) {
+            continue;
+        }
+
         auto result = parse_with_format(content, fmt);
         if (result) {
             if (fmt == Format::Yaml && !is_acceptable_yaml_fallback(*result, options)) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "config/features.hpp"
 #include "config/libconfig_io.hpp"
 #include "config/toml_io.hpp"
 #include "config/value.hpp"
@@ -43,6 +44,14 @@ struct AutoReadOptions {
      */
     bool allow_yaml_scalar_fallback = false;
 };
+
+/**
+ * @brief Returns whether support for @p format was compiled into this build.
+ *
+ * Depends on which optional dependencies (`yaml-cpp`, `libconfig++`, `toml++`) were
+ * detected or enabled at CMake configure time.
+ */
+[[nodiscard]] bool is_format_supported(Format format) noexcept;
 
 /**
  * @brief Infers a configuration Format from a file's extension (case-insensitive).

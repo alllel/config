@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config/features.hpp"
 #include "config/value.hpp"
+
+#if CONFIG_HAS_TOML
 
 #include <expected>
 #include <filesystem>
@@ -80,3 +83,5 @@ struct TomlWriteOptions {
     const TomlWriteOptions& options = {});
 
 } // namespace config
+
+#endif // CONFIG_HAS_TOML

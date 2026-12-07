@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config/features.hpp"
 #include "config/value.hpp"
+
+#if CONFIG_HAS_LIBCONFIG
 
 #include <expected>
 #include <filesystem>
@@ -81,3 +84,5 @@ struct LibconfigWriteOptions {
     const LibconfigWriteOptions& options = {});
 
 } // namespace config
+
+#endif // CONFIG_HAS_LIBCONFIG

@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config/features.hpp"
 #include "config/value.hpp"
+
+#if CONFIG_HAS_YAML
 
 #include <expected>
 #include <filesystem>
@@ -10,10 +13,18 @@
 namespace config {
 
 /**
- * @brief Formatting options for YAML serialization.
+ * @brief Formatting options for YAML (and optional pure JSON) serialization.
  */
 struct YamlWriteOptions {
-    std::size_t indent = 2; ///< Number of spaces per indentation level.
+    std::size_t indent = 2; ///< Number of spaces per indentation level (0 produces compact JSON when json=true).
+    bool json = false;      ///< When true, emit strict RFC 8259 JSON instead of YAML.
+};
+
+/**
+ * @brief Formatting options for pure JSON serialization.
+ */
+struct JsonWriteOptions {
+    std::size_t indent = 2; ///< Number of spaces per indentation level; 0 produces compact single-line JSON.
 };
 
 /**
@@ -68,4 +79,34 @@ struct YamlWriteOptions {
     const Value& value,
     const YamlWriteOptions& options = {});
 
+/**
+ * @brief Serializes a Value tree as strict RFC 8259 JSON and writes it to @p path.
+ *
+ * Non-finite floating-point values (NaN, +/-Inf) are rejected with Error::Code::UnsupportedValue.
+ *
+ * @param path Destination file path (created or truncated).
+ * @param value Root Value to serialize.
+ * @param options Optional JSON indentation settings (`indent = 0` for compact output).
+ * @return Empty expected on success, or an Error on serialization or file I/O failure.
+ */
+[[nodiscard]] std::expected<void, Error> write_json_file(
+    const std::filesystem::path& path,
+    const Value& value,
+    const JsonWriteOptions& options = {});
+
+/**
+ * @brief Serializes a Value tree into a strict RFC 8259 JSON string.
+ *
+ * Non-finite floating-point values (NaN, +/-Inf) are rejected with Error::Code::UnsupportedValue.
+ *
+ * @param value Root Value to serialize.
+ * @param options Optional JSON indentation settings (`indent = 0` for compact output).
+ * @return JSON text on success, or an Error on failure.
+ */
+[[nodiscard]] std::expected<std::string, Error> dump_json(
+    const Value& value,
+    const JsonWriteOptions& options = {});
+
 } // namespace config
+
+#endif // CONFIG_HAS_YAML

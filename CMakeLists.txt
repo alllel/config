@@ -6,22 +6,92 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(YAML_CPP REQUIRED IMPORTED_TARGET yaml-cpp)
-pkg_check_modules(LIBCONFIGPP REQUIRED IMPORTED_TARGET libconfig++)
-pkg_check_modules(TOMLPLUSPLUS REQUIRED IMPORTED_TARGET tomlplusplus)
+set(CONFIG_WITH_YAML "AUTO" CACHE STRING "Enable YAML support via yaml-cpp (AUTO, ON, OFF)")
+set_property(CACHE CONFIG_WITH_YAML PROPERTY STRINGS AUTO ON OFF)
 
-add_library(config
+set(CONFIG_WITH_LIBCONFIG "AUTO" CACHE STRING "Enable libconfig support via libconfig++ (AUTO, ON, OFF)")
+set_property(CACHE CONFIG_WITH_LIBCONFIG PROPERTY STRINGS AUTO ON OFF)
+
+set(CONFIG_WITH_TOML "AUTO" CACHE STRING "Enable TOML support via toml++ (AUTO, ON, OFF)")
+set_property(CACHE CONFIG_WITH_TOML PROPERTY STRINGS AUTO ON OFF)
+
+find_package(PkgConfig QUIET)
+
+macro(config_resolve_backend name option_var pkg_name out_enabled out_target)
+    set(_mode "${${option_var}}")
+    string(TOUPPER "${_mode}" _mode)
+
+    set(${out_enabled} 0)
+    set(${out_target} "")
+
+    if (_mode STREQUAL "OFF" OR _mode STREQUAL "FALSE" OR _mode STREQUAL "0")
+        # Explicitly disabled.
+    elseif (_mode STREQUAL "ON" OR _mode STREQUAL "TRUE" OR _mode STREQUAL "1")
+        if (NOT PkgConfig_FOUND)
+            message(FATAL_ERROR "PkgConfig is required to locate ${pkg_name} when ${option_var}=ON")
+        endif()
+        pkg_check_modules(CONFIG_${name} REQUIRED IMPORTED_TARGET ${pkg_name})
+        set(${out_enabled} 1)
+        set(${out_target} "PkgConfig::CONFIG_${name}")
+    elseif (_mode STREQUAL "AUTO")
+        if (PkgConfig_FOUND)
+            pkg_check_modules(CONFIG_${name} QUIET IMPORTED_TARGET ${pkg_name})
+            if (CONFIG_${name}_FOUND)
+                set(${out_enabled} 1)
+                set(${out_target} "PkgConfig::CONFIG_${name}")
+            endif()
+        endif()
+    else()
+        message(FATAL_ERROR "Invalid value '${${option_var}}' for ${option_var}; expected AUTO, ON, or OFF")
+    endif()
+endmacro()
+
+config_resolve_backend(YAML_CPP CONFIG_WITH_YAML yaml-cpp CONFIG_HAS_YAML CONFIG_YAML_TARGET)
+config_resolve_backend(LIBCONFIGPP CONFIG_WITH_LIBCONFIG libconfig++ CONFIG_HAS_LIBCONFIG CONFIG_LIBCONFIG_TARGET)
+config_resolve_backend(TOMLPLUSPLUS CONFIG_WITH_TOML tomlplusplus CONFIG_HAS_TOML CONFIG_TOML_TARGET)
+
+if (NOT CONFIG_HAS_YAML AND NOT CONFIG_HAS_LIBCONFIG AND NOT CONFIG_HAS_TOML)
+    message(FATAL_ERROR
+        "At least one configuration backend must be enabled "
+        "(install yaml-cpp, libconfig++, or tomlplusplus, and ensure at least one of "
+        "CONFIG_WITH_YAML / CONFIG_WITH_LIBCONFIG / CONFIG_WITH_TOML is enabled).")
+endif()
+
+message(STATUS "config backends: YAML=${CONFIG_HAS_YAML}, libconfig=${CONFIG_HAS_LIBCONFIG}, TOML=${CONFIG_HAS_TOML}")
+
+set(CONFIG_SOURCES
     src/value.cpp
-    src/yaml_io.cpp
-    src/libconfig_io.cpp
-    src/toml_io.cpp
     src/io.cpp
 )
 
+set(CONFIG_LINK_LIBS "")
+
+if (CONFIG_HAS_YAML)
+    list(APPEND CONFIG_SOURCES src/yaml_io.cpp)
+    list(APPEND CONFIG_LINK_LIBS ${CONFIG_YAML_TARGET})
+endif()
+
+if (CONFIG_HAS_LIBCONFIG)
+    list(APPEND CONFIG_SOURCES src/libconfig_io.cpp)
+    list(APPEND CONFIG_LINK_LIBS ${CONFIG_LIBCONFIG_TARGET})
+endif()
+
+if (CONFIG_HAS_TOML)
+    list(APPEND CONFIG_SOURCES src/toml_io.cpp)
+    list(APPEND CONFIG_LINK_LIBS ${CONFIG_TOML_TARGET})
+endif()
+
+add_library(config ${CONFIG_SOURCES})
 add_library(config::config ALIAS config)
 
 target_compile_features(config PUBLIC cxx_std_23)
+
+target_compile_definitions(config
+    PUBLIC
+        CONFIG_HAS_YAML=${CONFIG_HAS_YAML}
+        CONFIG_HAS_LIBCONFIG=${CONFIG_HAS_LIBCONFIG}
+        CONFIG_HAS_TOML=${CONFIG_HAS_TOML}
+)
 
 target_include_directories(config
     PUBLIC
@@ -29,12 +99,9 @@ target_include_directories(config
         $<INSTALL_INTERFACE:include>
 )
 
-target_link_libraries(config
-    PRIVATE
-        PkgConfig::YAML_CPP
-        PkgConfig::LIBCONFIGPP
-        PkgConfig::TOMLPLUSPLUS
-)
+if (CONFIG_LINK_LIBS)
+    target_link_libraries(config PRIVATE ${CONFIG_LINK_LIBS})
+endif()
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(config PRIVATE -Wall -Wextra -Wpedantic)
@@ -61,4 +128,13 @@ if (CONFIG_BUILD_TESTS)
     endif()
 
     add_test(NAME config_tests COMMAND config_tests)
+
+    add_executable(config_tests_no_boost tests/config_tests.cpp)
+    target_link_libraries(config_tests_no_boost PRIVATE config::config)
+    target_compile_definitions(config_tests_no_boost PRIVATE CONFIG_DISABLE_BOOST_NVP)
+    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(config_tests_no_boost PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    add_test(NAME config_tests_no_boost COMMAND config_tests_no_boost)
 endif()
