@@ -11,3 +11,5 @@ cmake-build-*/
 *.dylib
 *.exe
 compile_commands.json
+__pycache__/
+*.py[cod]
