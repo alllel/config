@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.0)
 
-project(config VERSION 0.2.0 LANGUAGES CXX)
+project(config VERSION 0.2.1 LANGUAGES CXX)
 
 if (PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 23)
@@ -126,20 +126,40 @@ endif()
 if (CONFIG_BUILD_TESTS)
     enable_testing()
 
-    add_executable(config_tests tests/config_tests.cpp)
-    target_link_libraries(config_tests PRIVATE config::config)
+    include(FetchContent)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+
+    FetchContent_Declare(
+        googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG        v1.18.0
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(googletest)
+
+    include(GoogleTest)
+
+    add_executable(config_tests
+        tests/value_tests.cpp
+        tests/format_io_tests.cpp
+        tests/auto_io_tests.cpp
+        tests/serialization_tests.cpp
+    )
+    target_link_libraries(config_tests PRIVATE config::config GTest::gtest_main)
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(config_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
+    gtest_discover_tests(config_tests)
 
-    add_test(NAME config_tests COMMAND config_tests)
-
-    add_executable(config_tests_no_boost tests/config_tests.cpp)
-    target_link_libraries(config_tests_no_boost PRIVATE config::config)
+    add_executable(config_tests_no_boost
+        tests/serialization_tests.cpp
+    )
+    target_link_libraries(config_tests_no_boost PRIVATE config::config GTest::gtest_main)
     target_compile_definitions(config_tests_no_boost PRIVATE CONFIG_DISABLE_BOOST_NVP)
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(config_tests_no_boost PRIVATE -Wall -Wextra -Wpedantic)
     endif()
-
-    add_test(NAME config_tests_no_boost COMMAND config_tests_no_boost)
+    gtest_discover_tests(config_tests_no_boost TEST_PREFIX "NoBoost.")
 endif()
