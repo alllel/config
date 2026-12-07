@@ -19,7 +19,7 @@ Use the umbrella header `config/config.hpp` to include all types and I/O interfa
 ## Requirements
 
 - C++23 compiler (GCC 14+ / Clang 17+)
-- CMake 3.25+
+- CMake 4.0+
 - Optional format libraries (auto-detected via `pkg-config`; at least one is required):
   - `yaml-cpp` (YAML / JSON support)
   - `libconfig++` (libconfig support)
@@ -37,10 +37,25 @@ CMake options:
 - `CONFIG_WITH_YAML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable YAML support.
 - `CONFIG_WITH_LIBCONFIG` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable libconfig support.
 - `CONFIG_WITH_TOML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable TOML support.
-- `CONFIG_BUILD_TOOLS` (default `ON`) — builds the `config_convert` CLI tool.
-- `CONFIG_BUILD_TESTS` (default `ON`) — builds and registers unit tests.
+- `CONFIG_BUILD_TOOLS` (default `ON` when top-level, `OFF` when fetched) — builds the `config_convert` CLI tool.
+- `CONFIG_BUILD_TESTS` (default `ON` when top-level, `OFF` when fetched) — builds and registers unit tests.
 
 Enabled backends are exposed at compile time via `CONFIG_HAS_YAML`, `CONFIG_HAS_LIBCONFIG`, and `CONFIG_HAS_TOML` (`config/features.hpp`), and at runtime via `config::is_format_supported(config::Format)`.
+
+### Using via CMake `FetchContent`
+
+```cmake
+include(FetchContent)
+
+FetchContent_Declare(
+    config
+    GIT_REPOSITORY https://github.com/alllel/config.git
+    GIT_TAG        main
+)
+FetchContent_MakeAvailable(config)
+
+target_link_libraries(my_app PRIVATE config::config)
+```
 
 ## Library Usage Examples
 

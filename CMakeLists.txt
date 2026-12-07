@@ -1,10 +1,12 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 4.0)
 
-project(config VERSION 0.1.0 LANGUAGES CXX)
+project(config VERSION 0.2.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+if (PROJECT_IS_TOP_LEVEL)
+    set(CMAKE_CXX_STANDARD 23)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+endif()
 
 set(CONFIG_WITH_YAML "AUTO" CACHE STRING "Enable YAML support via yaml-cpp (AUTO, ON, OFF)")
 set_property(CACHE CONFIG_WITH_YAML PROPERTY STRINGS AUTO ON OFF)
@@ -30,12 +32,12 @@ macro(config_resolve_backend name option_var pkg_name out_enabled out_target)
         if (NOT PkgConfig_FOUND)
             message(FATAL_ERROR "PkgConfig is required to locate ${pkg_name} when ${option_var}=ON")
         endif()
-        pkg_check_modules(CONFIG_${name} REQUIRED IMPORTED_TARGET ${pkg_name})
+        pkg_check_modules(CONFIG_${name} REQUIRED IMPORTED_TARGET GLOBAL ${pkg_name})
         set(${out_enabled} 1)
         set(${out_target} "PkgConfig::CONFIG_${name}")
     elseif (_mode STREQUAL "AUTO")
         if (PkgConfig_FOUND)
-            pkg_check_modules(CONFIG_${name} QUIET IMPORTED_TARGET ${pkg_name})
+            pkg_check_modules(CONFIG_${name} QUIET IMPORTED_TARGET GLOBAL ${pkg_name})
             if (CONFIG_${name}_FOUND)
                 set(${out_enabled} 1)
                 set(${out_target} "PkgConfig::CONFIG_${name}")
@@ -81,34 +83,37 @@ if (CONFIG_HAS_TOML)
     list(APPEND CONFIG_LINK_LIBS ${CONFIG_TOML_TARGET})
 endif()
 
-add_library(config ${CONFIG_SOURCES})
-add_library(config::config ALIAS config)
+add_library(config_cpp ${CONFIG_SOURCES})
+add_library(config::config ALIAS config_cpp)
 
-target_compile_features(config PUBLIC cxx_std_23)
+target_compile_features(config_cpp PUBLIC cxx_std_23)
+set_target_properties(config_cpp PROPERTIES
+    CXX_EXTENSIONS OFF
+)
 
-target_compile_definitions(config
+target_compile_definitions(config_cpp
     PUBLIC
         CONFIG_HAS_YAML=${CONFIG_HAS_YAML}
         CONFIG_HAS_LIBCONFIG=${CONFIG_HAS_LIBCONFIG}
         CONFIG_HAS_TOML=${CONFIG_HAS_TOML}
 )
 
-target_include_directories(config
+target_include_directories(config_cpp
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
 )
 
 if (CONFIG_LINK_LIBS)
-    target_link_libraries(config PRIVATE ${CONFIG_LINK_LIBS})
+    target_link_libraries(config_cpp PRIVATE ${CONFIG_LINK_LIBS})
 endif()
 
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(config PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(config_cpp PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-option(CONFIG_BUILD_TOOLS "Build CLI utilities" ON)
-option(CONFIG_BUILD_TESTS "Build unit tests for config library" ON)
+option(CONFIG_BUILD_TOOLS "Build CLI utilities" ${PROJECT_IS_TOP_LEVEL})
+option(CONFIG_BUILD_TESTS "Build unit tests for config library" ${PROJECT_IS_TOP_LEVEL})
 
 if (CONFIG_BUILD_TOOLS)
     add_executable(config_convert tools/config_convert.cpp)
