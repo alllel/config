@@ -39,6 +39,7 @@ CMake options:
 - `CONFIG_WITH_TOML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable TOML support.
 - `CONFIG_BUILD_TOOLS` (default `ON` when top-level, `OFF` when fetched) — builds the `config_convert` CLI tool.
 - `CONFIG_BUILD_TESTS` (default `ON` when top-level, `OFF` when fetched) — builds and registers unit tests.
+- `CONFIG_BUILD_PYTHON` (default `ON` when top-level, `OFF` when fetched) — builds the `config_cpp` Python module via `pybind11` (`FetchContent`).
 
 Enabled backends are exposed at compile time via `CONFIG_HAS_YAML`, `CONFIG_HAS_LIBCONFIG`, and `CONFIG_HAS_TOML` (`config/features.hpp`), and at runtime via `config::is_format_supported(config::Format)`.
 
@@ -340,3 +341,24 @@ printf 'a: 1\nb: null\n' | ./build/config_convert -t toml --null-policy skip
 ```
 
 Run `./build/config_convert --help` for all options.
+
+## Python Module (`config_cpp`)
+
+When built with `-DCONFIG_BUILD_PYTHON=ON` (default at top level), CMake fetches `pybind11` and builds the `config_cpp` Python extension module (`build/config_cpp*.so`), reading and writing directly to/from native Python objects (`dict`, `list`, `str`, `int`, `float`, `bool`, `None`):
+
+```python
+import config_cpp
+
+# Read any supported format (str or pathlib.Path) into native Python objects
+data = config_cpp.read_file("input.yaml")
+data["server"]["port"] = 9090
+
+# Write back in any format (inferred by extension or explicit format-specific functions)
+config_cpp.write_file("output.json", data)  # pure RFC 8259 JSON
+config_cpp.write_toml_file("output.toml", data, null_policy=config_cpp.NullPolicy.SKIP)
+config_cpp.write_libconfig_file("output.cfg", data)
+
+# In-memory parsing & dumping
+parsed = config_cpp.parse_any('[server]\nhost = "localhost"\nport = 8080\n')
+compact_json = config_cpp.dump_json(parsed, indent=0)
+```

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.0)
 
-project(config VERSION 0.2.2 LANGUAGES CXX)
+project(config VERSION 0.3.0 LANGUAGES CXX)
 
 if (PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 23)
@@ -89,6 +89,7 @@ add_library(config::config ALIAS config_cpp)
 target_compile_features(config_cpp PUBLIC cxx_std_23)
 set_target_properties(config_cpp PROPERTIES
     CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
 )
 
 target_compile_definitions(config_cpp
@@ -114,12 +115,35 @@ endif()
 
 option(CONFIG_BUILD_TOOLS "Build CLI utilities" ${PROJECT_IS_TOP_LEVEL})
 option(CONFIG_BUILD_TESTS "Build unit tests for config library" ${PROJECT_IS_TOP_LEVEL})
+option(CONFIG_BUILD_PYTHON "Build Python module (config_cpp) via pybind11" ${PROJECT_IS_TOP_LEVEL})
 
 if (CONFIG_BUILD_TOOLS)
     add_executable(config_convert tools/config_convert.cpp)
     target_link_libraries(config_convert PRIVATE config::config)
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(config_convert PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
+if (CONFIG_BUILD_PYTHON)
+    include(FetchContent)
+    set(PYBIND11_FINDPYTHON ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        pybind11
+        GIT_REPOSITORY https://github.com/pybind/pybind11.git
+        GIT_TAG        v3.1.0
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(pybind11)
+
+    pybind11_add_module(config_python MODULE python/bindings.cpp)
+    set_target_properties(config_python PROPERTIES
+        OUTPUT_NAME config_cpp
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(config_python PRIVATE config::config)
+    if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(config_python PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
@@ -162,4 +186,14 @@ if (CONFIG_BUILD_TESTS)
         target_compile_options(config_tests_no_boost PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     gtest_discover_tests(config_tests_no_boost TEST_PREFIX "NoBoost.")
+
+    if (CONFIG_BUILD_PYTHON)
+        add_test(
+            NAME python_bindings_tests
+            COMMAND Python::Interpreter -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_python_module.py" -v
+        )
+        set_tests_properties(python_bindings_tests PROPERTIES
+            ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:config_python>"
+        )
+    endif()
 endif()
