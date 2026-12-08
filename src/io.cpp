@@ -23,6 +23,7 @@ std::string to_lower_ascii(std::string s) {
 std::string_view format_name(Format fmt) noexcept {
     switch (fmt) {
         case Format::Yaml:      return "YAML";
+        case Format::Json:      return "JSON";
         case Format::Libconfig: return "libconfig";
         case Format::Toml:      return "TOML";
     }
@@ -37,6 +38,28 @@ std::string_view format_name(Format fmt) noexcept {
     };
 }
 
+#if CONFIG_HAS_TOML
+TomlNullPolicy to_toml_null_policy(NullPolicy policy) noexcept {
+    switch (policy) {
+        case NullPolicy::Error:       return TomlNullPolicy::Error;
+        case NullPolicy::Skip:        return TomlNullPolicy::Skip;
+        case NullPolicy::EmptyString: return TomlNullPolicy::EmptyString;
+    }
+    return TomlNullPolicy::Error;
+}
+#endif
+
+#if CONFIG_HAS_LIBCONFIG
+LibconfigNullPolicy to_libconfig_null_policy(NullPolicy policy) noexcept {
+    switch (policy) {
+        case NullPolicy::Error:       return LibconfigNullPolicy::Error;
+        case NullPolicy::Skip:        return LibconfigNullPolicy::Skip;
+        case NullPolicy::EmptyString: return LibconfigNullPolicy::EmptyString;
+    }
+    return LibconfigNullPolicy::Error;
+}
+#endif
+
 bool is_acceptable_yaml_fallback(const Value& value, const AutoReadOptions& options) noexcept {
     if (options.allow_yaml_scalar_fallback) {
         return true;
@@ -48,6 +71,7 @@ std::expected<Value, Error> parse_with_format(std::string_view content, Format f
     (void)content;
     switch (fmt) {
         case Format::Yaml:
+        case Format::Json:
 #if CONFIG_HAS_YAML
             return parse_yaml(content);
 #else
@@ -110,7 +134,8 @@ constexpr std::array<Format, 3> kProbeOrder = {
 
 bool is_format_supported(Format format) noexcept {
     switch (format) {
-        case Format::Yaml:      return CONFIG_HAS_YAML != 0;
+        case Format::Yaml:
+        case Format::Json:      return CONFIG_HAS_YAML != 0;
         case Format::Libconfig: return CONFIG_HAS_LIBCONFIG != 0;
         case Format::Toml:      return CONFIG_HAS_TOML != 0;
     }
@@ -120,8 +145,11 @@ bool is_format_supported(Format format) noexcept {
 std::optional<Format> detect_format(const std::filesystem::path& path) {
     const std::string ext = to_lower_ascii(path.extension().string());
 
-    if (ext == ".yaml" || ext == ".yml" || ext == ".json") {
+    if (ext == ".yaml" || ext == ".yml") {
         return Format::Yaml;
+    }
+    if (ext == ".json") {
+        return Format::Json;
     }
     if (ext == ".toml") {
         return Format::Toml;
@@ -137,6 +165,7 @@ std::expected<Value, Error> read_file(
     Format format) {
     switch (format) {
         case Format::Yaml:
+        case Format::Json:
 #if CONFIG_HAS_YAML
             return read_yaml_file(path);
 #else
@@ -202,7 +231,9 @@ std::expected<Value, Error> read_file(
     }
 
     for (Format fmt : kProbeOrder) {
-        if ((detected && fmt == *detected) || !is_format_supported(fmt)) {
+        const bool already_tried =
+            detected && (fmt == *detected || (*detected == Format::Json && fmt == Format::Yaml));
+        if (already_tried || !is_format_supported(fmt)) {
             continue;
         }
 
@@ -253,6 +284,131 @@ std::expected<Value, Error> parse_any(
     }
 
     return std::unexpected(combine_errors(failures, {}));
+}
+
+std::expected<std::string, Error> dump(
+    const Value& value,
+    Format format,
+    const WriteOptions& options) {
+    (void)value;
+    (void)options;
+    switch (format) {
+        case Format::Yaml:
+#if CONFIG_HAS_YAML
+            return dump_yaml(value, YamlWriteOptions{
+                .indent = options.indent,
+                .json = false,
+                .flow_seq_max_len = options.flow_seq_max_len,
+                .flow_map_max_len = options.flow_map_max_len,
+                .flow_max_width = options.flow_max_width,
+            });
+#else
+            return std::unexpected(make_disabled_error(format));
+#endif
+        case Format::Json:
+#if CONFIG_HAS_YAML
+            return dump_json(value, JsonWriteOptions{
+                .indent = options.indent,
+            });
+#else
+            return std::unexpected(make_disabled_error(format));
+#endif
+        case Format::Toml:
+#if CONFIG_HAS_TOML
+            return dump_toml(value, TomlWriteOptions{
+                .null_policy = to_toml_null_policy(options.null_policy),
+            });
+#else
+            return std::unexpected(make_disabled_error(format));
+#endif
+        case Format::Libconfig:
+#if CONFIG_HAS_LIBCONFIG
+            return dump_libconfig(value, LibconfigWriteOptions{
+                .null_policy = to_libconfig_null_policy(options.null_policy),
+                .tab_width = static_cast<unsigned short>(std::min<std::size_t>(options.indent, 15U)),
+                .float_precision = options.float_precision,
+            });
+#else
+            return std::unexpected(make_disabled_error(format));
+#endif
+    }
+
+    return std::unexpected(Error{
+        .code = Error::Code::UnsupportedValue,
+        .message = "Unknown configuration format",
+    });
+}
+
+std::expected<void, Error> write_file(
+    const std::filesystem::path& path,
+    const Value& value,
+    const WriteOptions& options) {
+    (void)value;
+    const auto target_fmt = options.format ? options.format : detect_format(path);
+    if (!target_fmt) {
+        return std::unexpected(Error{
+            .code = Error::Code::InvalidStructure,
+            .message = "Cannot infer output format from file extension '" +
+                       path.extension().string() + "'; specify format explicitly",
+            .path = path.string(),
+        });
+    }
+
+    switch (*target_fmt) {
+        case Format::Yaml:
+#if CONFIG_HAS_YAML
+            return write_yaml_file(path, value, YamlWriteOptions{
+                .indent = options.indent,
+                .json = false,
+                .flow_seq_max_len = options.flow_seq_max_len,
+                .flow_map_max_len = options.flow_map_max_len,
+                .flow_max_width = options.flow_max_width,
+            });
+#else
+            return std::unexpected(make_disabled_error(*target_fmt, path.string()));
+#endif
+        case Format::Json:
+#if CONFIG_HAS_YAML
+            return write_json_file(path, value, JsonWriteOptions{
+                .indent = options.indent,
+            });
+#else
+            return std::unexpected(make_disabled_error(*target_fmt, path.string()));
+#endif
+        case Format::Toml:
+#if CONFIG_HAS_TOML
+            return write_toml_file(path, value, TomlWriteOptions{
+                .null_policy = to_toml_null_policy(options.null_policy),
+            });
+#else
+            return std::unexpected(make_disabled_error(*target_fmt, path.string()));
+#endif
+        case Format::Libconfig:
+#if CONFIG_HAS_LIBCONFIG
+            return write_libconfig_file(path, value, LibconfigWriteOptions{
+                .null_policy = to_libconfig_null_policy(options.null_policy),
+                .tab_width = static_cast<unsigned short>(std::min<std::size_t>(options.indent, 15U)),
+                .float_precision = options.float_precision,
+            });
+#else
+            return std::unexpected(make_disabled_error(*target_fmt, path.string()));
+#endif
+    }
+
+    return std::unexpected(Error{
+        .code = Error::Code::UnsupportedValue,
+        .message = "Unknown configuration format",
+        .path = path.string(),
+    });
+}
+
+std::expected<void, Error> write_file(
+    const std::filesystem::path& path,
+    const Value& value,
+    Format format,
+    WriteOptions options) {
+    options.format = format;
+    return write_file(path, value, options);
 }
 
 } // namespace config

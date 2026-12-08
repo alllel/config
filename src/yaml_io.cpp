@@ -9,6 +9,7 @@
 #include <format>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -251,6 +252,106 @@ struct ExactDouble {
     }
 };
 
+bool has_line_break(std::string_view sv) noexcept {
+    return sv.find_first_of("\r\n") != std::string_view::npos;
+}
+
+std::optional<std::size_t> estimate_scalar_width(const Value& value) noexcept {
+    return value.visit(Overloaded{
+        [](Null) -> std::optional<std::size_t> { return 4U; },
+        [](bool b) -> std::optional<std::size_t> { return b ? 4U : 5U; },
+        [](std::int64_t i) -> std::optional<std::size_t> {
+            std::array<char, 32> buf{};
+            auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), i);
+            return ec == std::errc{} ? static_cast<std::size_t>(ptr - buf.data()) : 16U;
+        },
+        [](double d) -> std::optional<std::size_t> {
+            if (std::isnan(d)) {
+                return 4U;
+            }
+            if (std::isinf(d)) {
+                return std::signbit(d) ? 5U : 4U;
+            }
+            std::array<char, 64> buf{};
+            auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), d);
+            if (ec != std::errc{}) {
+                return 16U;
+            }
+            const std::string_view sv(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+            std::size_t len = sv.size();
+            if (sv.find('.') == std::string_view::npos &&
+                sv.find('e') == std::string_view::npos &&
+                sv.find('E') == std::string_view::npos) {
+                len += 2U;
+            }
+            return len;
+        },
+        [](const String& s) -> std::optional<std::size_t> {
+            const std::string_view sv = s;
+            if (has_line_break(sv)) {
+                return std::nullopt;
+            }
+            const bool quoted = sv.empty() || !parse_plain_scalar(sv).is_string();
+            return sv.size() + (quoted ? 2U : 0U);
+        },
+        [](const Array&) -> std::optional<std::size_t> { return std::nullopt; },
+        [](const Object&) -> std::optional<std::size_t> { return std::nullopt; },
+    });
+}
+
+bool should_emit_flow_seq(const Array& arr, const YamlWriteOptions& options) noexcept {
+    if (options.flow_seq_max_len == 0 || arr.empty() || arr.size() > options.flow_seq_max_len) {
+        return false;
+    }
+
+    std::size_t total_width = 2U; // "[]"
+    for (std::size_t i = 0; i < arr.size(); ++i) {
+        auto w = estimate_scalar_width(arr[i]);
+        if (!w) {
+            return false;
+        }
+        if (i > 0) {
+            total_width += 2U; // ", "
+        }
+        total_width += *w;
+        if (options.flow_max_width > 0 && total_width > options.flow_max_width) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool should_emit_flow_map(
+    const Object& obj,
+    std::size_t depth,
+    const YamlWriteOptions& options) noexcept {
+    if (depth == 0 || options.flow_map_max_len == 0 || obj.empty() || obj.size() > options.flow_map_max_len) {
+        return false;
+    }
+
+    std::size_t total_width = 2U; // "{}"
+    bool first = true;
+    for (const auto& [key, val] : obj) {
+        if (has_line_break(key)) {
+            return false;
+        }
+        auto val_w = estimate_scalar_width(val);
+        if (!val_w) {
+            return false;
+        }
+        if (!first) {
+            total_width += 2U; // ", "
+        }
+        first = false;
+        const bool key_quoted = key.empty() || !parse_plain_scalar(key).is_string();
+        total_width += key.size() + (key_quoted ? 2U : 0U) + 2U + *val_w; // "key: val"
+        if (options.flow_max_width > 0 && total_width > options.flow_max_width) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void emit_string(YAML::Emitter& emitter, const std::string& str) {
     if (str.empty() || !parse_plain_scalar(str).is_string()) {
         emitter << YAML::DoubleQuoted << str;
@@ -259,7 +360,11 @@ void emit_string(YAML::Emitter& emitter, const std::string& str) {
     }
 }
 
-void emit_value(YAML::Emitter& emitter, const Value& value) {
+void emit_value(
+    YAML::Emitter& emitter,
+    const Value& value,
+    const YamlWriteOptions& options,
+    std::size_t depth) {
     value.visit(Overloaded{
         [&](Null) { emitter << YAML::Null; },
         [&](bool b) { emitter << b; },
@@ -267,19 +372,25 @@ void emit_value(YAML::Emitter& emitter, const Value& value) {
         [&](double d) { emitter.WriteIntegralType(ExactDouble{d}); },
         [&](const String& s) { emit_string(emitter, s.underlying()); },
         [&](const Array& arr) {
+            if (should_emit_flow_seq(arr, options)) {
+                emitter << YAML::Flow;
+            }
             emitter << YAML::BeginSeq;
             for (const auto& elem : arr) {
-                emit_value(emitter, elem);
+                emit_value(emitter, elem, options, depth + 1);
             }
             emitter << YAML::EndSeq;
         },
         [&](const Object& obj) {
+            if (should_emit_flow_map(obj, depth, options)) {
+                emitter << YAML::Flow;
+            }
             emitter << YAML::BeginMap;
             for (const auto& [key, val] : obj) {
                 emitter << YAML::Key;
                 emit_string(emitter, key);
                 emitter << YAML::Value;
-                emit_value(emitter, val);
+                emit_value(emitter, val, options, depth + 1);
             }
             emitter << YAML::EndMap;
         },
@@ -512,7 +623,7 @@ std::expected<std::string, Error> dump_yaml(
 
     YAML::Emitter emitter;
     emitter.SetIndent(options.indent);
-    emit_value(emitter, value);
+    emit_value(emitter, value, options, 0);
 
     if (!emitter.good()) {
         return std::unexpected(Error{

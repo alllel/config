@@ -16,8 +16,11 @@ namespace config {
  * @brief Formatting options for YAML (and optional pure JSON) serialization.
  */
 struct YamlWriteOptions {
-    std::size_t indent = 2; ///< Number of spaces per indentation level (0 produces compact JSON when json=true).
-    bool json = false;      ///< When true, emit strict RFC 8259 JSON instead of YAML.
+    std::size_t indent = 2;           ///< Number of spaces per indentation level (0 produces compact JSON when json=true).
+    bool json = false;                ///< When true, emit strict RFC 8259 JSON instead of YAML.
+    std::size_t flow_seq_max_len = 5; ///< Emit scalar-only arrays with size <= this limit in bracketed flow style (`[a, b]`); 0 disables.
+    std::size_t flow_map_max_len = 3; ///< Emit nested scalar-only maps with size <= this limit in braced flow style (`{a: 1, b: 2}`); 0 disables.
+    std::size_t flow_max_width = 80;  ///< Approximate max line width for flow-style collections; 0 disables width limiting.
 };
 
 /**

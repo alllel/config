@@ -59,12 +59,13 @@ TEST(AutoIoTest, CrossFormatRoundTrip) {
 
 TEST(AutoIoTest, FormatDetectionAndSupportQuery) {
     EXPECT_EQ(is_format_supported(Format::Yaml), CONFIG_HAS_YAML != 0);
+    EXPECT_EQ(is_format_supported(Format::Json), CONFIG_HAS_YAML != 0);
     EXPECT_EQ(is_format_supported(Format::Libconfig), CONFIG_HAS_LIBCONFIG != 0);
     EXPECT_EQ(is_format_supported(Format::Toml), CONFIG_HAS_TOML != 0);
 
     EXPECT_EQ(detect_format("a.yaml"), Format::Yaml);
     EXPECT_EQ(detect_format("a.YML"), Format::Yaml);
-    EXPECT_EQ(detect_format("a.JSON"), Format::Yaml);
+    EXPECT_EQ(detect_format("a.JSON"), Format::Json);
     EXPECT_EQ(detect_format("a.toml"), Format::Toml);
     EXPECT_EQ(detect_format("a.TOML"), Format::Toml);
     EXPECT_EQ(detect_format("a.cfg"), Format::Libconfig);
@@ -200,6 +201,156 @@ TEST(AutoIoTest, MissingFileAndDirectoryErrors) {
     auto dir_res = read_file(tmp.path());
     ASSERT_FALSE(dir_res.has_value());
     EXPECT_EQ(dir_res.error().code, Error::Code::FileIO);
+}
+
+TEST(AutoIoTest, WriteFileByExtensionAndOptions) {
+    TempDir tmp;
+
+    const Value doc = Object{
+        {"server", Object{
+            {"host", "localhost"},
+            {"port", 8080},
+            {"tls", true},
+            {"coords", Array{1, 2, 3}},
+        }},
+    };
+
+    const Value with_null = Object{
+        {"keep", 42},
+        {"drop", Null{}},
+    };
+
+    // Unknown extension without explicit format fails with InvalidStructure
+    {
+        auto res = write_file(tmp.path() / "out.unknown", doc);
+        ASSERT_FALSE(res.has_value());
+        EXPECT_EQ(res.error().code, Error::Code::InvalidStructure);
+    }
+
+#if CONFIG_HAS_YAML
+    {
+        // Extension-inferred YAML (.yaml and .yml)
+        const auto yaml_path = tmp.path() / "out.yaml";
+        ASSERT_TRUE(write_file(yaml_path, doc).has_value());
+        EXPECT_EQ(read_file(yaml_path), doc);
+
+        // Flow compactness options through WriteOptions
+        const auto block_path = tmp.path() / "block.yml";
+        ASSERT_TRUE(write_file(block_path, doc, WriteOptions{
+            .flow_seq_max_len = 0,
+            .flow_map_max_len = 0,
+        }).has_value());
+        auto dumped_block = dump(doc, Format::Yaml, WriteOptions{
+            .flow_seq_max_len = 0,
+            .flow_map_max_len = 0,
+        });
+        ASSERT_TRUE(dumped_block.has_value());
+        EXPECT_EQ(dumped_block->find("coords: ["), std::string::npos);
+        EXPECT_EQ(read_file(block_path), doc);
+
+        // Extension-inferred pure JSON (.json)
+        const auto json_path = tmp.path() / "out.json";
+        ASSERT_TRUE(write_file(json_path, doc, WriteOptions{.indent = 0}).has_value());
+        auto dumped_json = dump(doc, Format::Json, WriteOptions{.indent = 0});
+        ASSERT_TRUE(dumped_json.has_value());
+        EXPECT_EQ(dumped_json->front(), '{');
+        EXPECT_EQ(read_file(json_path), doc);
+
+        // Format override via WriteOptions::format on unrecognized extension
+        const auto dat_json = tmp.path() / "payload.dat";
+        ASSERT_TRUE(write_file(dat_json, doc, WriteOptions{
+            .format = Format::Json,
+            .indent = 0,
+        }).has_value());
+        EXPECT_EQ(read_file(dat_json, Format::Json), doc);
+
+        // Explicit Format overload overrides file extension
+        const auto yaml_in_txt = tmp.path() / "config.txt";
+        ASSERT_TRUE(write_file(yaml_in_txt, doc, Format::Yaml).has_value());
+        EXPECT_EQ(read_file(yaml_in_txt), doc);
+    }
+#else
+    {
+        auto r1 = write_file(tmp.path() / "out.yaml", doc);
+        ASSERT_FALSE(r1.has_value());
+        EXPECT_EQ(r1.error().code, Error::Code::UnsupportedValue);
+
+        auto r2 = write_file(tmp.path() / "out.json", doc);
+        ASSERT_FALSE(r2.has_value());
+        EXPECT_EQ(r2.error().code, Error::Code::UnsupportedValue);
+
+        auto d = dump(doc, Format::Json);
+        ASSERT_FALSE(d.has_value());
+        EXPECT_EQ(d.error().code, Error::Code::UnsupportedValue);
+    }
+#endif
+
+#if CONFIG_HAS_TOML
+    {
+        const auto toml_path = tmp.path() / "out.toml";
+        ASSERT_TRUE(write_file(toml_path, doc).has_value());
+        EXPECT_EQ(read_file(toml_path), doc);
+
+        // NullPolicy::Error (default) fails; NullPolicy::Skip and EmptyString succeed
+        auto err_null = write_file(tmp.path() / "null_err.toml", with_null);
+        ASSERT_FALSE(err_null.has_value());
+        EXPECT_EQ(err_null.error().code, Error::Code::UnsupportedValue);
+
+        const auto skip_path = tmp.path() / "null_skip.toml";
+        ASSERT_TRUE(write_file(skip_path, with_null, WriteOptions{
+            .null_policy = NullPolicy::Skip,
+        }).has_value());
+        EXPECT_EQ(read_file(skip_path), (Value{Object{{"keep", 42}}}));
+
+        // Explicit Format override with unrecognized extension + EmptyString policy
+        const auto override_path = tmp.path() / "custom.ext";
+        ASSERT_TRUE(write_file(override_path, with_null, Format::Toml, WriteOptions{
+            .null_policy = NullPolicy::EmptyString,
+        }).has_value());
+        EXPECT_EQ(read_file(override_path, Format::Toml), (Value{Object{{"keep", 42}, {"drop", ""}}}));
+
+        auto dumped = dump(doc, Format::Toml);
+        ASSERT_TRUE(dumped.has_value());
+        EXPECT_EQ(parse_toml(*dumped), doc);
+    }
+#else
+    {
+        auto r = write_file(tmp.path() / "out.toml", doc);
+        ASSERT_FALSE(r.has_value());
+        EXPECT_EQ(r.error().code, Error::Code::UnsupportedValue);
+    }
+#endif
+
+#if CONFIG_HAS_LIBCONFIG
+    {
+        const auto cfg_path = tmp.path() / "out.cfg";
+        ASSERT_TRUE(write_file(cfg_path, doc).has_value());
+        EXPECT_EQ(read_file(cfg_path), doc);
+
+        const auto ini_path = tmp.path() / "out.ini";
+        ASSERT_TRUE(write_file(ini_path, with_null, WriteOptions{
+            .null_policy = NullPolicy::Skip,
+        }).has_value());
+        EXPECT_EQ(read_file(ini_path), (Value{Object{{"keep", 42}}}));
+
+        // Override extension (.yaml -> libconfig) via WriteOptions::format
+        const auto overridden = tmp.path() / "looks_like.yaml";
+        ASSERT_TRUE(write_file(overridden, doc, WriteOptions{
+            .format = Format::Libconfig,
+        }).has_value());
+        EXPECT_EQ(read_file(overridden, Format::Libconfig), doc);
+
+        auto dumped = dump(doc, Format::Libconfig);
+        ASSERT_TRUE(dumped.has_value());
+        EXPECT_EQ(parse_libconfig(*dumped), doc);
+    }
+#else
+    {
+        auto r = write_file(tmp.path() / "out.cfg", doc);
+        ASSERT_FALSE(r.has_value());
+        EXPECT_EQ(r.error().code, Error::Code::UnsupportedValue);
+    }
+#endif
 }
 
 } // namespace

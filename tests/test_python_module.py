@@ -21,6 +21,10 @@ class ConfigPythonModuleTest(unittest.TestCase):
             config_cpp.HAS_YAML,
         )
         self.assertEqual(
+            config_cpp.is_format_supported(config_cpp.Format.JSON),
+            config_cpp.HAS_YAML,
+        )
+        self.assertEqual(
             config_cpp.is_format_supported(config_cpp.Format.TOML),
             config_cpp.HAS_TOML,
         )
@@ -29,7 +33,7 @@ class ConfigPythonModuleTest(unittest.TestCase):
             config_cpp.HAS_LIBCONFIG,
         )
         self.assertEqual(config_cpp.detect_format("a.yaml"), config_cpp.Format.YAML)
-        self.assertEqual(config_cpp.detect_format("a.json"), config_cpp.Format.YAML)
+        self.assertEqual(config_cpp.detect_format("a.json"), config_cpp.Format.JSON)
         self.assertEqual(config_cpp.detect_format("a.toml"), config_cpp.Format.TOML)
         self.assertEqual(config_cpp.detect_format("a.ini"), config_cpp.Format.LIBCONFIG)
         self.assertIsNone(config_cpp.detect_format("a.txt"))
@@ -73,6 +77,27 @@ class ConfigPythonModuleTest(unittest.TestCase):
 
         compact = config_cpp.dump_json({"a": 1, "b": [True, None]}, indent=0)
         self.assertEqual(compact, '{"a":1,"b":[true,null]}\n')
+        self.assertEqual(
+            config_cpp.dump({"a": 1, "b": [True, None]}, config_cpp.Format.JSON, indent=0),
+            compact,
+        )
+
+        # Explicit Format.JSON on unrecognized extension
+        custom_json = self.tmp_dir / "payload.dat"
+        config_cpp.write_file(custom_json, data, format=config_cpp.Format.JSON, indent=0)
+        self.assertEqual(json.loads(custom_json.read_text(encoding="utf-8")), expected)
+
+        # YAML flow compactness defaults (seq <= 5, nested map <= 3) and overrides
+        flow_yaml = config_cpp.dump_yaml({"vec": [1, 2, 3], "pt": {"x": 1, "y": 2}})
+        self.assertIn("vec: [1, 2, 3]", flow_yaml)
+        self.assertIn("pt: {x: 1, y: 2}", flow_yaml)
+        block_yaml = config_cpp.dump_yaml(
+            {"vec": [1, 2, 3], "pt": {"x": 1, "y": 2}},
+            flow_seq_max_len=0,
+            flow_map_max_len=0,
+        )
+        self.assertNotIn("vec: [", block_yaml)
+        self.assertNotIn("pt: {", block_yaml)
 
         with self.assertRaises(config_cpp.ConfigError):
             config_cpp.dump_json({"bad": float("nan")})

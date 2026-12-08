@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <expected>
 #include <iostream>
 #include <optional>
@@ -10,12 +11,6 @@
 #include <string_view>
 
 namespace {
-
-enum class NullPolicyArg {
-    Error,
-    Skip,
-    EmptyString,
-};
 
 std::string available_formats_list() {
     std::string list;
@@ -50,10 +45,11 @@ struct CliOptions {
     std::optional<std::string> input_path;
     std::optional<config::Format> input_format;
     std::optional<config::Format> output_format = default_output_format();
-    bool output_json = false;
     bool compact = false;
+    std::size_t flow_seq_max_len = 5;
+    std::size_t flow_map_max_len = 3;
     bool fallback = false;
-    NullPolicyArg null_policy = NullPolicyArg::Error;
+    config::NullPolicy null_policy = config::NullPolicy::Error;
     bool show_help = false;
 };
 
@@ -67,6 +63,9 @@ void print_usage(std::ostream& os, std::string_view prog_name) {
        << "                          Aliases: yml -> yaml; cfg, conf, ini -> libconfig\n"
        << "  -f, --from <format>     Force input format instead of auto-detecting\n"
        << "      --compact           Emit compact single-line output when writing JSON\n"
+       << "      --flow-seq-len <n>  Max scalar YAML sequence length for [a, b] style (default: 5, 0=block)\n"
+       << "      --flow-map-len <n>  Max nested scalar YAML map size for {a: 1} style (default: 3, 0=block)\n"
+       << "      --block             Disable YAML flow style (equivalent to --flow-seq-len 0 --flow-map-len 0)\n"
        << "      --fallback          Try remaining formats if extension-based parsing fails\n"
        << "      --null-policy <p>   Null handling for toml/libconfig output: error, skip, empty\n"
        << "                          (default: error)\n"
@@ -83,8 +82,11 @@ std::string to_lower_ascii(std::string_view sv) {
 
 std::optional<config::Format> parse_format_name(std::string_view name) {
     const std::string lower = to_lower_ascii(name);
-    if (lower == "yaml" || lower == "yml" || lower == "json") {
+    if (lower == "yaml" || lower == "yml") {
         return config::Format::Yaml;
+    }
+    if (lower == "json") {
+        return config::Format::Json;
     }
     if (lower == "toml") {
         return config::Format::Toml;
@@ -95,18 +97,30 @@ std::optional<config::Format> parse_format_name(std::string_view name) {
     return std::nullopt;
 }
 
-std::optional<NullPolicyArg> parse_null_policy(std::string_view name) {
+std::optional<config::NullPolicy> parse_null_policy(std::string_view name) {
     const std::string lower = to_lower_ascii(name);
     if (lower == "error") {
-        return NullPolicyArg::Error;
+        return config::NullPolicy::Error;
     }
     if (lower == "skip") {
-        return NullPolicyArg::Skip;
+        return config::NullPolicy::Skip;
     }
     if (lower == "empty") {
-        return NullPolicyArg::EmptyString;
+        return config::NullPolicy::EmptyString;
     }
     return std::nullopt;
+}
+
+std::optional<std::size_t> parse_size(std::string_view sv) {
+    if (sv.empty() || sv.front() < '0' || sv.front() > '9') {
+        return std::nullopt;
+    }
+    std::size_t out = 0;
+    auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), out, 10);
+    if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
+        return std::nullopt;
+    }
+    return out;
 }
 
 std::expected<CliOptions, std::string> parse_args(int argc, char* argv[]) {
@@ -147,6 +161,40 @@ std::expected<CliOptions, std::string> parse_args(int argc, char* argv[]) {
             continue;
         }
 
+        if (!positional_only && arg == "--block") {
+            opts.flow_seq_max_len = 0;
+            opts.flow_map_max_len = 0;
+            continue;
+        }
+
+        if (!positional_only && (arg == "--flow-seq-len" || arg.starts_with("--flow-seq-len="))) {
+            const bool has_inline = arg.starts_with("--flow-seq-len=");
+            auto val = require_value("--flow-seq-len", has_inline ? arg.substr(15) : std::string_view{}, has_inline);
+            if (!val) {
+                return std::unexpected(std::move(val.error()));
+            }
+            auto parsed = parse_size(*val);
+            if (!parsed) {
+                return std::unexpected("Invalid integer for --flow-seq-len: " + std::string(*val));
+            }
+            opts.flow_seq_max_len = *parsed;
+            continue;
+        }
+
+        if (!positional_only && (arg == "--flow-map-len" || arg.starts_with("--flow-map-len="))) {
+            const bool has_inline = arg.starts_with("--flow-map-len=");
+            auto val = require_value("--flow-map-len", has_inline ? arg.substr(15) : std::string_view{}, has_inline);
+            if (!val) {
+                return std::unexpected(std::move(val.error()));
+            }
+            auto parsed = parse_size(*val);
+            if (!parsed) {
+                return std::unexpected("Invalid integer for --flow-map-len: " + std::string(*val));
+            }
+            opts.flow_map_max_len = *parsed;
+            continue;
+        }
+
         if (!positional_only && (arg == "-t" || arg == "--to" || arg.starts_with("--to="))) {
             const bool has_inline = arg.starts_with("--to=");
             auto val = require_value("--to", has_inline ? arg.substr(5) : std::string_view{}, has_inline);
@@ -158,7 +206,6 @@ std::expected<CliOptions, std::string> parse_args(int argc, char* argv[]) {
                 return std::unexpected("Unknown output format: " + std::string(*val));
             }
             opts.output_format = *fmt;
-            opts.output_json = (to_lower_ascii(*val) == "json");
             continue;
         }
 
@@ -216,12 +263,13 @@ std::expected<config::Value, config::Error> read_input(const CliOptions& opts) {
         if (opts.input_format) {
             switch (*opts.input_format) {
                 case config::Format::Yaml:
+                case config::Format::Json:
 #if CONFIG_HAS_YAML
                     return config::parse_yaml(content);
 #else
                     return std::unexpected(config::Error{
                         .code = config::Error::Code::UnsupportedValue,
-                        .message = "YAML support is not enabled in this build",
+                        .message = "YAML/JSON support is not enabled in this build",
                     });
 #endif
                 case config::Format::Toml:
@@ -258,7 +306,6 @@ std::expected<config::Value, config::Error> read_input(const CliOptions& opts) {
 std::expected<std::string, config::Error> format_output(
     const config::Value& value,
     const CliOptions& opts) {
-    (void)value;
     if (!opts.output_format) {
         return std::unexpected(config::Error{
             .code = config::Error::Code::UnsupportedValue,
@@ -266,60 +313,11 @@ std::expected<std::string, config::Error> format_output(
         });
     }
 
-    switch (*opts.output_format) {
-        case config::Format::Yaml:
-#if CONFIG_HAS_YAML
-            if (opts.output_json) {
-                return config::dump_json(value, config::JsonWriteOptions{
-                    .indent = opts.compact ? 0U : 2U,
-                });
-            }
-            return config::dump_yaml(value);
-#else
-            return std::unexpected(config::Error{
-                .code = config::Error::Code::UnsupportedValue,
-                .message = "YAML/JSON support is not enabled in this build",
-            });
-#endif
-
-        case config::Format::Toml: {
-#if CONFIG_HAS_TOML
-            config::TomlWriteOptions toml_opts;
-            switch (opts.null_policy) {
-                case NullPolicyArg::Error:       toml_opts.null_policy = config::TomlNullPolicy::Error; break;
-                case NullPolicyArg::Skip:        toml_opts.null_policy = config::TomlNullPolicy::Skip; break;
-                case NullPolicyArg::EmptyString: toml_opts.null_policy = config::TomlNullPolicy::EmptyString; break;
-            }
-            return config::dump_toml(value, toml_opts);
-#else
-            return std::unexpected(config::Error{
-                .code = config::Error::Code::UnsupportedValue,
-                .message = "TOML support is not enabled in this build",
-            });
-#endif
-        }
-
-        case config::Format::Libconfig: {
-#if CONFIG_HAS_LIBCONFIG
-            config::LibconfigWriteOptions cfg_opts;
-            switch (opts.null_policy) {
-                case NullPolicyArg::Error:       cfg_opts.null_policy = config::LibconfigNullPolicy::Error; break;
-                case NullPolicyArg::Skip:        cfg_opts.null_policy = config::LibconfigNullPolicy::Skip; break;
-                case NullPolicyArg::EmptyString: cfg_opts.null_policy = config::LibconfigNullPolicy::EmptyString; break;
-            }
-            return config::dump_libconfig(value, cfg_opts);
-#else
-            return std::unexpected(config::Error{
-                .code = config::Error::Code::UnsupportedValue,
-                .message = "libconfig support is not enabled in this build",
-            });
-#endif
-        }
-    }
-
-    return std::unexpected(config::Error{
-        .code = config::Error::Code::UnsupportedValue,
-        .message = "Unsupported output format",
+    return config::dump(value, *opts.output_format, config::WriteOptions{
+        .indent = (*opts.output_format == config::Format::Json && opts.compact) ? 0U : 2U,
+        .flow_seq_max_len = opts.flow_seq_max_len,
+        .flow_map_max_len = opts.flow_map_max_len,
+        .null_policy = opts.null_policy,
     });
 }
 

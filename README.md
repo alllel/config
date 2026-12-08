@@ -216,9 +216,11 @@ root["server.endpoints"] = config::Array{"/health", "/metrics"};
 root["server.endpoints[1]"] = "/ready";
 ```
 
-### Reading Any Format Automatically
+### Reading and Writing Any Format Automatically
 
-`config::read_file()` detects the format from the file extension (`.yaml`, `.yml`, `.json`, `.toml`, `.cfg`, `.conf`, `.config`, `.libconfig`, `.ini`), or probes all supported parsers (TOML → libconfig → YAML/JSON) when the extension is absent or unrecognized:
+`config::read_file()` detects the format from the file extension (`.yaml`, `.yml`, `.json`, `.toml`, `.cfg`, `.conf`, `.config`, `.libconfig`, `.ini`), or probes all supported parsers (TOML → libconfig → YAML/JSON) when the extension is absent or unrecognized.
+
+Symmetrically, `config::write_file()` determines the output format from `WriteOptions::format` / an explicit `Format` parameter, or infers it from the file extension (writing strict RFC 8259 JSON for `.json`), and `config::dump()` serializes to a `std::string` in any `Format`:
 
 ```cpp
 auto doc = config::read_file("settings.toml");
@@ -232,6 +234,21 @@ auto flexible = config::read_file("ambiguous.conf", {.strict_extension = false})
 
 // Parse an in-memory string of unknown format:
 auto from_str = config::parse_any(R"({"enabled": true, "retries": 3})");
+
+// Write to any format inferred from the file extension:
+(void)config::write_file("out.yaml", *doc);
+(void)config::write_file("out.json", *doc, {.indent = 0}); // compact JSON
+(void)config::write_file("out.toml", *doc, {.null_policy = config::NullPolicy::Skip});
+(void)config::write_file("out.cfg", *doc);
+
+// Or override the format via options or the explicit Format overload (e.g. for custom extensions):
+(void)config::write_file("payload.dat", *doc, {.format = config::Format::Json});
+(void)config::write_file("payload.txt", *doc, config::Format::Yaml, {.flow_seq_max_len = 0});
+
+// Dump to an in-memory string in any format:
+if (auto text = config::dump(*doc, config::Format::Toml, {.null_policy = config::NullPolicy::Skip})) {
+    std::cout << *text;
+}
 ```
 
 ### Reading and Writing Specific Formats
@@ -260,10 +277,12 @@ auto json_res = config::write_json_file("output.json", *doc);
 // Or via YamlWriteOptions:
 // auto json_res = config::write_yaml_file("output.json", *doc, {.indent = 2, .json = true});
 
-// Dump directly to std::string
+// Dump directly to std::string (by default, scalar lists <= 5 and nested scalar maps <= 3 use flow style)
 if (auto yaml_text = config::dump_yaml(*doc)) {
     std::cout << *yaml_text;
 }
+// Or force pure block-style YAML:
+auto block_yaml = config::dump_yaml(*doc, {.flow_seq_max_len = 0, .flow_map_max_len = 0});
 if (auto json_text = config::dump_json(*doc, {.indent = 0})) {
     std::cout << *json_text;
 }

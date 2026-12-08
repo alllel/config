@@ -26,29 +26,23 @@ public:
         : std::runtime_error(msg) {}
 };
 
-enum class PyNullPolicy {
-    Error,
-    Skip,
-    EmptyString,
-};
-
 #if CONFIG_HAS_TOML
-config::TomlNullPolicy to_toml_null_policy(PyNullPolicy policy) noexcept {
+config::TomlNullPolicy to_toml_null_policy(config::NullPolicy policy) noexcept {
     switch (policy) {
-        case PyNullPolicy::Error:       return config::TomlNullPolicy::Error;
-        case PyNullPolicy::Skip:        return config::TomlNullPolicy::Skip;
-        case PyNullPolicy::EmptyString: return config::TomlNullPolicy::EmptyString;
+        case config::NullPolicy::Error:       return config::TomlNullPolicy::Error;
+        case config::NullPolicy::Skip:        return config::TomlNullPolicy::Skip;
+        case config::NullPolicy::EmptyString: return config::TomlNullPolicy::EmptyString;
     }
     return config::TomlNullPolicy::Error;
 }
 #endif
 
 #if CONFIG_HAS_LIBCONFIG
-config::LibconfigNullPolicy to_libconfig_null_policy(PyNullPolicy policy) noexcept {
+config::LibconfigNullPolicy to_libconfig_null_policy(config::NullPolicy policy) noexcept {
     switch (policy) {
-        case PyNullPolicy::Error:       return config::LibconfigNullPolicy::Error;
-        case PyNullPolicy::Skip:        return config::LibconfigNullPolicy::Skip;
-        case PyNullPolicy::EmptyString: return config::LibconfigNullPolicy::EmptyString;
+        case config::NullPolicy::Error:       return config::LibconfigNullPolicy::Error;
+        case config::NullPolicy::Skip:        return config::LibconfigNullPolicy::Skip;
+        case config::NullPolicy::EmptyString: return config::LibconfigNullPolicy::EmptyString;
     }
     return config::LibconfigNullPolicy::Error;
 }
@@ -165,16 +159,6 @@ config::Value py_to_value(py::handle obj, int depth = 0) {
         std::string(py::str(py::type::of(obj))));
 }
 
-bool is_json_extension(const std::filesystem::path& path) {
-    std::string ext = path.extension().string();
-    for (char& ch : ext) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch - 'A' + 'a');
-        }
-    }
-    return ext == ".json";
-}
-
 } // namespace
 
 PYBIND11_MODULE(config_cpp, m) {
@@ -184,13 +168,14 @@ PYBIND11_MODULE(config_cpp, m) {
 
     py::enum_<config::Format>(m, "Format")
         .value("YAML", config::Format::Yaml)
+        .value("JSON", config::Format::Json)
         .value("LIBCONFIG", config::Format::Libconfig)
         .value("TOML", config::Format::Toml);
 
-    py::enum_<PyNullPolicy>(m, "NullPolicy")
-        .value("ERROR", PyNullPolicy::Error)
-        .value("SKIP", PyNullPolicy::Skip)
-        .value("EMPTY_STRING", PyNullPolicy::EmptyString);
+    py::enum_<config::NullPolicy>(m, "NullPolicy")
+        .value("ERROR", config::NullPolicy::Error)
+        .value("SKIP", config::NullPolicy::Skip)
+        .value("EMPTY_STRING", config::NullPolicy::EmptyString);
 
     m.attr("HAS_YAML") = py::bool_(CONFIG_HAS_YAML != 0);
     m.attr("HAS_LIBCONFIG") = py::bool_(CONFIG_HAS_LIBCONFIG != 0);
@@ -247,55 +232,35 @@ PYBIND11_MODULE(config_cpp, m) {
            std::optional<config::Format> format,
            std::size_t indent,
            std::optional<bool> json,
-           PyNullPolicy null_policy) {
+           std::size_t flow_seq_max_len,
+           std::size_t flow_map_max_len,
+           std::size_t flow_max_width,
+           config::NullPolicy null_policy,
+           unsigned short float_precision) {
             const config::Value val = py_to_value(data);
-            const auto target_fmt = format ? format : config::detect_format(path);
-            if (!target_fmt) {
-                throw ConfigError(
-                    "Cannot infer output format from file extension '" + path.extension().string() +
-                    "'; pass format= explicitly");
+            std::optional<config::Format> effective_format = format;
+            if (json.has_value()) {
+                if (*json) {
+                    if (!effective_format || *effective_format == config::Format::Yaml) {
+                        effective_format = config::Format::Json;
+                    }
+                } else if (!effective_format && config::detect_format(path) == config::Format::Json) {
+                    effective_format = config::Format::Yaml;
+                }
             }
 
-            switch (*target_fmt) {
-                case config::Format::Yaml: {
-#if CONFIG_HAS_YAML
-                    const bool as_json = json.value_or(is_json_extension(path));
-                    unwrap_or_throw(config::write_yaml_file(
-                        path,
-                        val,
-                        config::YamlWriteOptions{.indent = indent, .json = as_json}));
-                    return;
-#else
-                    (void)indent;
-                    (void)json;
-                    throw ConfigError("YAML/JSON support is not enabled in this build");
-#endif
-                }
-                case config::Format::Toml: {
-#if CONFIG_HAS_TOML
-                    unwrap_or_throw(config::write_toml_file(
-                        path,
-                        val,
-                        config::TomlWriteOptions{.null_policy = to_toml_null_policy(null_policy)}));
-                    return;
-#else
-                    (void)null_policy;
-                    throw ConfigError("TOML support is not enabled in this build");
-#endif
-                }
-                case config::Format::Libconfig: {
-#if CONFIG_HAS_LIBCONFIG
-                    unwrap_or_throw(config::write_libconfig_file(
-                        path,
-                        val,
-                        config::LibconfigWriteOptions{.null_policy = to_libconfig_null_policy(null_policy)}));
-                    return;
-#else
-                    (void)null_policy;
-                    throw ConfigError("libconfig support is not enabled in this build");
-#endif
-                }
-            }
+            unwrap_or_throw(config::write_file(
+                path,
+                val,
+                config::WriteOptions{
+                    .format = effective_format,
+                    .indent = indent,
+                    .flow_seq_max_len = flow_seq_max_len,
+                    .flow_map_max_len = flow_map_max_len,
+                    .flow_max_width = flow_max_width,
+                    .null_policy = null_policy,
+                    .float_precision = float_precision,
+                }));
         },
         py::arg("path"),
         py::arg("data"),
@@ -303,8 +268,45 @@ PYBIND11_MODULE(config_cpp, m) {
         py::arg("format") = std::nullopt,
         py::arg("indent") = 2,
         py::arg("json") = std::nullopt,
-        py::arg("null_policy") = PyNullPolicy::Error,
+        py::arg("flow_seq_max_len") = 5,
+        py::arg("flow_map_max_len") = 3,
+        py::arg("flow_max_width") = 80,
+        py::arg("null_policy") = config::NullPolicy::Error,
+        py::arg("float_precision") = 6,
         "Write native Python objects to a configuration file (format inferred from extension or explicit format=).");
+
+    m.def(
+        "dump",
+        [](py::handle data,
+           config::Format format,
+           std::size_t indent,
+           std::size_t flow_seq_max_len,
+           std::size_t flow_map_max_len,
+           std::size_t flow_max_width,
+           config::NullPolicy null_policy,
+           unsigned short float_precision) -> std::string {
+            return unwrap_or_throw(config::dump(
+                py_to_value(data),
+                format,
+                config::WriteOptions{
+                    .indent = indent,
+                    .flow_seq_max_len = flow_seq_max_len,
+                    .flow_map_max_len = flow_map_max_len,
+                    .flow_max_width = flow_max_width,
+                    .null_policy = null_policy,
+                    .float_precision = float_precision,
+                }));
+        },
+        py::arg("data"),
+        py::arg("format"),
+        py::kw_only(),
+        py::arg("indent") = 2,
+        py::arg("flow_seq_max_len") = 5,
+        py::arg("flow_map_max_len") = 3,
+        py::arg("flow_max_width") = 80,
+        py::arg("null_policy") = config::NullPolicy::Error,
+        py::arg("float_precision") = 6,
+        "Serialize native Python objects into a string in the specified Format.");
 
 #if CONFIG_HAS_YAML
     m.def(
@@ -325,30 +327,59 @@ PYBIND11_MODULE(config_cpp, m) {
 
     m.def(
         "write_yaml_file",
-        [](const std::filesystem::path& path, py::handle data, std::size_t indent, bool json) {
+        [](const std::filesystem::path& path,
+           py::handle data,
+           std::size_t indent,
+           bool json,
+           std::size_t flow_seq_max_len,
+           std::size_t flow_map_max_len,
+           std::size_t flow_max_width) {
             unwrap_or_throw(config::write_yaml_file(
                 path,
                 py_to_value(data),
-                config::YamlWriteOptions{.indent = indent, .json = json}));
+                config::YamlWriteOptions{
+                    .indent = indent,
+                    .json = json,
+                    .flow_seq_max_len = flow_seq_max_len,
+                    .flow_map_max_len = flow_map_max_len,
+                    .flow_max_width = flow_max_width,
+                }));
         },
         py::arg("path"),
         py::arg("data"),
         py::kw_only(),
         py::arg("indent") = 2,
         py::arg("json") = false,
+        py::arg("flow_seq_max_len") = 5,
+        py::arg("flow_map_max_len") = 3,
+        py::arg("flow_max_width") = 80,
         "Write native Python objects to a YAML file (or pure JSON when json=True).");
 
     m.def(
         "dump_yaml",
-        [](py::handle data, std::size_t indent, bool json) -> std::string {
+        [](py::handle data,
+           std::size_t indent,
+           bool json,
+           std::size_t flow_seq_max_len,
+           std::size_t flow_map_max_len,
+           std::size_t flow_max_width) -> std::string {
             return unwrap_or_throw(config::dump_yaml(
                 py_to_value(data),
-                config::YamlWriteOptions{.indent = indent, .json = json}));
+                config::YamlWriteOptions{
+                    .indent = indent,
+                    .json = json,
+                    .flow_seq_max_len = flow_seq_max_len,
+                    .flow_map_max_len = flow_map_max_len,
+                    .flow_max_width = flow_max_width,
+                }));
         },
         py::arg("data"),
         py::kw_only(),
         py::arg("indent") = 2,
         py::arg("json") = false,
+        py::arg("flow_seq_max_len") = 5,
+        py::arg("flow_map_max_len") = 3,
+        py::arg("flow_max_width") = 80,
         "Serialize native Python objects into a YAML string (or pure JSON when json=True).");
 
     m.def(
@@ -397,7 +428,7 @@ PYBIND11_MODULE(config_cpp, m) {
 
     m.def(
         "write_toml_file",
-        [](const std::filesystem::path& path, py::handle data, PyNullPolicy null_policy) {
+        [](const std::filesystem::path& path, py::handle data, config::NullPolicy null_policy) {
             unwrap_or_throw(config::write_toml_file(
                 path,
                 py_to_value(data),
@@ -406,19 +437,19 @@ PYBIND11_MODULE(config_cpp, m) {
         py::arg("path"),
         py::arg("data"),
         py::kw_only(),
-        py::arg("null_policy") = PyNullPolicy::Error,
+        py::arg("null_policy") = config::NullPolicy::Error,
         "Write a native Python dict to a TOML file.");
 
     m.def(
         "dump_toml",
-        [](py::handle data, PyNullPolicy null_policy) -> std::string {
+        [](py::handle data, config::NullPolicy null_policy) -> std::string {
             return unwrap_or_throw(config::dump_toml(
                 py_to_value(data),
                 config::TomlWriteOptions{.null_policy = to_toml_null_policy(null_policy)}));
         },
         py::arg("data"),
         py::kw_only(),
-        py::arg("null_policy") = PyNullPolicy::Error,
+        py::arg("null_policy") = config::NullPolicy::Error,
         "Serialize a native Python dict into a TOML string.");
 #endif
 
@@ -443,7 +474,7 @@ PYBIND11_MODULE(config_cpp, m) {
         "write_libconfig_file",
         [](const std::filesystem::path& path,
            py::handle data,
-           PyNullPolicy null_policy,
+           config::NullPolicy null_policy,
            unsigned short tab_width,
            unsigned short float_precision) {
             unwrap_or_throw(config::write_libconfig_file(
@@ -458,7 +489,7 @@ PYBIND11_MODULE(config_cpp, m) {
         py::arg("path"),
         py::arg("data"),
         py::kw_only(),
-        py::arg("null_policy") = PyNullPolicy::Error,
+        py::arg("null_policy") = config::NullPolicy::Error,
         py::arg("tab_width") = 2,
         py::arg("float_precision") = 6,
         "Write a native Python dict to a libconfig file.");
@@ -466,7 +497,7 @@ PYBIND11_MODULE(config_cpp, m) {
     m.def(
         "dump_libconfig",
         [](py::handle data,
-           PyNullPolicy null_policy,
+           config::NullPolicy null_policy,
            unsigned short tab_width,
            unsigned short float_precision) -> std::string {
             return unwrap_or_throw(config::dump_libconfig(
@@ -479,7 +510,7 @@ PYBIND11_MODULE(config_cpp, m) {
         },
         py::arg("data"),
         py::kw_only(),
-        py::arg("null_policy") = PyNullPolicy::Error,
+        py::arg("null_policy") = config::NullPolicy::Error,
         py::arg("tab_width") = 2,
         py::arg("float_precision") = 6,
         "Serialize a native Python dict into a libconfig string.");

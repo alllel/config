@@ -6,9 +6,11 @@
 #include "config/value.hpp"
 #include "config/yaml_io.hpp"
 
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace config {
@@ -17,9 +19,19 @@ namespace config {
  * @brief Supported configuration serialization formats.
  */
 enum class Format {
-    Yaml,      ///< YAML (also covers JSON documents).
+    Yaml,      ///< YAML format.
+    Json,      ///< Strict RFC 8259 JSON format (read via YAML backend, written as pure JSON).
     Libconfig, ///< libconfig format.
     Toml,      ///< TOML 1.0 format.
+};
+
+/**
+ * @brief Controls how Null values are handled when writing formats without native null (TOML, libconfig).
+ */
+enum class NullPolicy {
+    Error,       ///< Fail with Error::Code::UnsupportedValue if Null is encountered.
+    Skip,        ///< Omit Null entries from Objects and Null elements from Arrays.
+    EmptyString, ///< Serialize Null as an empty string "".
 };
 
 /**
@@ -29,7 +41,7 @@ struct AutoReadOptions {
     /**
      * @brief Controls whether a recognized file extension restricts parsing to that format alone.
      *
-     * When true (default), a recognized extension (e.g. `.yaml`, `.toml`, `.cfg`) only tries
+     * When true (default), a recognized extension (e.g. `.yaml`, `.json`, `.toml`, `.cfg`) only tries
      * the corresponding parser so syntax errors are reported accurately. When false, remaining
      * formats are tried as fallbacks if the extension's parser fails.
      */
@@ -46,6 +58,28 @@ struct AutoReadOptions {
 };
 
 /**
+ * @brief Unified formatting and format-selection options for write_file() and dump().
+ */
+struct WriteOptions {
+    /// Target format. When std::nullopt, write_file() infers the format from the file extension.
+    std::optional<Format> format = std::nullopt;
+
+    /// Indentation width in spaces (used by YAML, JSON where 0 = compact, and libconfig tab_width).
+    std::size_t indent = 2;
+
+    /// YAML flow-style limits (ignored for non-YAML formats).
+    std::size_t flow_seq_max_len = 5;
+    std::size_t flow_map_max_len = 3;
+    std::size_t flow_max_width = 80;
+
+    /// Null-handling policy for formats without native null (TOML and libconfig).
+    NullPolicy null_policy = NullPolicy::Error;
+
+    /// Significant digits for floating-point values in libconfig output.
+    unsigned short float_precision = 6;
+};
+
+/**
  * @brief Returns whether support for @p format was compiled into this build.
  *
  * Depends on which optional dependencies (`yaml-cpp`, `libconfig++`, `toml++`) were
@@ -57,7 +91,8 @@ struct AutoReadOptions {
  * @brief Infers a configuration Format from a file's extension (case-insensitive).
  *
  * Recognized extensions:
- * - `.yaml`, `.yml`, `.json` -> Format::Yaml
+ * - `.yaml`, `.yml` -> Format::Yaml
+ * - `.json` -> Format::Json
  * - `.toml` -> Format::Toml
  * - `.cfg`, `.conf`, `.config`, `.libconfig`, `.ini` -> Format::Libconfig
  *
@@ -105,5 +140,50 @@ struct AutoReadOptions {
 [[nodiscard]] std::expected<Value, Error> parse_any(
     std::string_view content,
     const AutoReadOptions& options = {});
+
+/**
+ * @brief Writes a Value to a file, determining the format from @p options.format or the file extension.
+ *
+ * If @p options.format is set, it takes precedence over the file extension; otherwise the format
+ * is inferred via detect_format(@p path). Returns Error::Code::InvalidStructure if no format can be
+ * determined, or Error::Code::UnsupportedValue if the selected backend is disabled in this build.
+ *
+ * @param path Destination file path (created or truncated).
+ * @param value Root Value to serialize.
+ * @param options Optional format override and formatting settings.
+ * @return Empty expected on success, or an Error on failure.
+ */
+[[nodiscard]] std::expected<void, Error> write_file(
+    const std::filesystem::path& path,
+    const Value& value,
+    const WriteOptions& options = {});
+
+/**
+ * @brief Writes a Value to a file using an explicitly specified Format.
+ *
+ * @param path Destination file path (created or truncated).
+ * @param value Root Value to serialize.
+ * @param format Explicit output format (overrides any file extension or options.format).
+ * @param options Optional formatting settings.
+ * @return Empty expected on success, or an Error on failure.
+ */
+[[nodiscard]] std::expected<void, Error> write_file(
+    const std::filesystem::path& path,
+    const Value& value,
+    Format format,
+    WriteOptions options = {});
+
+/**
+ * @brief Serializes a Value into an in-memory string in the specified Format.
+ *
+ * @param value Root Value to serialize.
+ * @param format Output format.
+ * @param options Optional formatting settings.
+ * @return Serialized text on success, or an Error on failure.
+ */
+[[nodiscard]] std::expected<std::string, Error> dump(
+    const Value& value,
+    Format format,
+    const WriteOptions& options = {});
 
 } // namespace config

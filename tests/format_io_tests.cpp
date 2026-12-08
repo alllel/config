@@ -155,6 +155,53 @@ TEST(YamlIoTest, PureJsonOutputAndStrictness) {
     EXPECT_EQ(inf_json.error().path, "limit");
 }
 
+TEST(YamlIoTest, CompactFlowFormatting) {
+    Value doc = Object{
+        {"vec3", Array{0.0, 1.5, -2.0}},
+        {"five", Array{1, 2, 3, 4, 5}},
+        {"six", Array{1, 2, 3, 4, 5, 6}},
+        {"small_map", Object{{"x", 1}, {"y", 2}, {"z", 3}}},
+        {"four_map", Object{{"a", 1}, {"b", 2}, {"c", 3}, {"d", 4}}},
+        {"nested_arr", Array{Array{1, 2}, Array{3, 4}}},
+    };
+
+    // Defaults: flow_seq_max_len = 5, flow_map_max_len = 3
+    auto default_yaml = dump_yaml(doc);
+    ASSERT_TRUE(default_yaml.has_value());
+    EXPECT_NE(default_yaml->find("vec3: [0.0, 1.5, -2.0]"), std::string::npos);
+    EXPECT_NE(default_yaml->find("five: [1, 2, 3, 4, 5]"), std::string::npos);
+    EXPECT_EQ(default_yaml->find("six: ["), std::string::npos);
+    EXPECT_NE(default_yaml->find("small_map: {x: 1, y: 2, z: 3}"), std::string::npos);
+    EXPECT_EQ(default_yaml->find("four_map: {"), std::string::npos);
+    EXPECT_NE(default_yaml->find("- [1, 2]"), std::string::npos);
+
+    // Round-trip preserves exact Value
+    auto reparsed = parse_yaml(*default_yaml);
+    ASSERT_TRUE(reparsed.has_value());
+    EXPECT_EQ(*reparsed, doc);
+
+    // Root map with <= 3 keys stays block-formatted
+    Value small_root = Object{{"a", 1}, {"b", 2}};
+    auto small_root_yaml = dump_yaml(small_root);
+    ASSERT_TRUE(small_root_yaml.has_value());
+    EXPECT_EQ(*small_root_yaml, "a: 1\nb: 2\n");
+
+    // Width limit keeps overly wide scalar lists in block style
+    Value wide = Object{{"long_items", Array{std::string(50, 'a'), std::string(50, 'b')}}};
+    auto wide_yaml = dump_yaml(wide);
+    ASSERT_TRUE(wide_yaml.has_value());
+    EXPECT_EQ(wide_yaml->find("long_items: ["), std::string::npos);
+
+    // Explicitly disabling flow style emits pure block style
+    auto block_yaml = dump_yaml(doc, YamlWriteOptions{.flow_seq_max_len = 0, .flow_map_max_len = 0});
+    ASSERT_TRUE(block_yaml.has_value());
+    EXPECT_EQ(block_yaml->find("vec3: ["), std::string::npos);
+    EXPECT_EQ(block_yaml->find("small_map: {"), std::string::npos);
+    auto reparsed_block = parse_yaml(*block_yaml);
+    ASSERT_TRUE(reparsed_block.has_value());
+    EXPECT_EQ(*reparsed_block, doc);
+}
+
 #endif // CONFIG_HAS_YAML
 
 #if CONFIG_HAS_LIBCONFIG
