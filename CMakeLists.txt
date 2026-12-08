@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.0)
 
-project(config VERSION 0.4.0 LANGUAGES CXX)
+project(config VERSION 0.4.1 LANGUAGES CXX)
 
 if (PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 23)

@@ -43,8 +43,9 @@ std::optional<config::Format> default_output_format() {
 
 struct CliOptions {
     std::optional<std::string> input_path;
+    std::optional<std::string> output_path;
     std::optional<config::Format> input_format;
-    std::optional<config::Format> output_format = default_output_format();
+    std::optional<config::Format> output_format;
     bool compact = false;
     std::size_t flow_seq_max_len = 5;
     std::size_t flow_map_max_len = 3;
@@ -54,13 +55,17 @@ struct CliOptions {
 };
 
 void print_usage(std::ostream& os, std::string_view prog_name) {
-    os << "Usage: " << prog_name << " [options] [file]\n\n"
-       << "Reads a configuration file (or stdin if omitted or '-') and outputs it to stdout\n"
-       << "in the specified format.\n\n"
+    os << "Usage: " << prog_name << " [options] [input [output]]\n\n"
+       << "Reads a configuration file (or stdin if omitted or '-') and writes it to\n"
+       << "an output file (or stdout if omitted or '-') in the target format.\n"
+       << "When an output file is specified and -t/--to is omitted, the output format\n"
+       << "is deduced from the output file extension.\n\n"
        << "Enabled formats in this build: " << available_formats_list() << "\n\n"
        << "Options:\n"
+       << "  -o, --output <file>     Output file path (use '-' for stdout)\n"
        << "  -t, --to <format>       Output format: yaml, json, toml, libconfig\n"
        << "                          Aliases: yml -> yaml; cfg, conf, ini -> libconfig\n"
+       << "                          (optional when output file has a recognized extension)\n"
        << "  -f, --from <format>     Force input format instead of auto-detecting\n"
        << "      --compact           Emit compact single-line output when writing JSON\n"
        << "      --flow-seq-len <n>  Max scalar YAML sequence length for [a, b] style (default: 5, 0=block)\n"
@@ -195,6 +200,19 @@ std::expected<CliOptions, std::string> parse_args(int argc, char* argv[]) {
             continue;
         }
 
+        if (!positional_only && (arg == "-o" || arg == "--output" || arg.starts_with("--output="))) {
+            const bool has_inline = arg.starts_with("--output=");
+            auto val = require_value("--output", has_inline ? arg.substr(9) : std::string_view{}, has_inline);
+            if (!val) {
+                return std::unexpected(std::move(val.error()));
+            }
+            if (opts.output_path.has_value()) {
+                return std::unexpected("Output file specified more than once");
+            }
+            opts.output_path = std::string(*val);
+            continue;
+        }
+
         if (!positional_only && (arg == "-t" || arg == "--to" || arg.starts_with("--to="))) {
             const bool has_inline = arg.starts_with("--to=");
             auto val = require_value("--to", has_inline ? arg.substr(5) : std::string_view{}, has_inline);
@@ -244,10 +262,13 @@ std::expected<CliOptions, std::string> parse_args(int argc, char* argv[]) {
             return std::unexpected("Unknown option: " + std::string(arg));
         }
 
-        if (opts.input_path.has_value()) {
+        if (!opts.input_path.has_value()) {
+            opts.input_path = std::string(arg);
+        } else if (!opts.output_path.has_value()) {
+            opts.output_path = std::string(arg);
+        } else {
             return std::unexpected("Unexpected extra argument: " + std::string(arg));
         }
-        opts.input_path = std::string(arg);
     }
 
     return opts;
@@ -303,22 +324,52 @@ std::expected<config::Value, config::Error> read_input(const CliOptions& opts) {
     });
 }
 
-std::expected<std::string, config::Error> format_output(
+config::WriteOptions make_write_options(
+    const CliOptions& opts,
+    std::optional<config::Format> effective_format) {
+    return config::WriteOptions{
+        .format = opts.output_format,
+        .indent = (effective_format == config::Format::Json && opts.compact) ? 0U : 2U,
+        .flow_seq_max_len = opts.flow_seq_max_len,
+        .flow_map_max_len = opts.flow_map_max_len,
+        .null_policy = opts.null_policy,
+    };
+}
+
+std::expected<void, config::Error> write_output(
     const config::Value& value,
     const CliOptions& opts) {
-    if (!opts.output_format) {
+    const bool use_stdout = !opts.output_path.has_value() || *opts.output_path == "-";
+    if (!use_stdout) {
+        const auto effective_format =
+            opts.output_format ? opts.output_format : config::detect_format(*opts.output_path);
+        return config::write_file(
+            *opts.output_path,
+            value,
+            make_write_options(opts, effective_format));
+    }
+
+    const auto target_format = opts.output_format ? opts.output_format : default_output_format();
+    if (!target_format) {
         return std::unexpected(config::Error{
             .code = config::Error::Code::UnsupportedValue,
             .message = "No configuration format backends are enabled in this build",
         });
     }
 
-    return config::dump(value, *opts.output_format, config::WriteOptions{
-        .indent = (*opts.output_format == config::Format::Json && opts.compact) ? 0U : 2U,
-        .flow_seq_max_len = opts.flow_seq_max_len,
-        .flow_map_max_len = opts.flow_map_max_len,
-        .null_policy = opts.null_policy,
-    });
+    auto dumped = config::dump(value, *target_format, make_write_options(opts, target_format));
+    if (!dumped) {
+        return std::unexpected(std::move(dumped.error()));
+    }
+
+    std::cout << *dumped;
+    if (!std::cout) {
+        return std::unexpected(config::Error{
+            .code = config::Error::Code::FileIO,
+            .message = "Failed writing output to stdout",
+        });
+    }
+    return {};
 }
 
 } // namespace
@@ -345,15 +396,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    auto output = format_output(*value, opts);
-    if (!output) {
-        std::cerr << "error: " << output.error().format() << '\n';
-        return 1;
-    }
-
-    std::cout << *output;
-    if (!std::cout) {
-        std::cerr << "error: failed writing output to stdout\n";
+    if (auto status = write_output(*value, opts); !status) {
+        std::cerr << "error: " << status.error().format() << '\n';
         return 1;
     }
 

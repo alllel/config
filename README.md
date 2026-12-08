@@ -339,18 +339,26 @@ int main() {
 
 ## `config_convert` CLI Utility
 
-`config_convert` reads any supported file (or `stdin` when omitted or `-`) and prints it to `stdout` in the requested format:
+`config_convert` reads any supported file (or `stdin` when omitted or `-`) and writes it to an output file (or `stdout` when omitted or `-`). When an output file is given via `-o`/`--output` or as a second positional argument, `-t`/`--to` is optional and deduced from the output file extension:
 
 ```bash
-# Convert files between formats
+# Convert directly to an output file (format deduced from extension)
+./build/config_convert input.yaml output.toml
+./build/config_convert input.toml -o output.json --compact
+./build/config_convert input.ini -o output.yaml
+
+# Override output format for custom extensions
+./build/config_convert -t json input.yaml output.dat
+
+# Write to stdout
 ./build/config_convert -t toml input.yaml
-./build/config_convert -t json input.yaml
 ./build/config_convert -t json --compact input.toml
 ./build/config_convert -t libconfig input.toml
 ./build/config_convert -t yaml input.ini
 
 # Read from stdin (auto-detecting input format)
 printf '[server]\nhost = "localhost"\nport = 8080\n' | ./build/config_convert -t yaml
+printf '[server]\nhost = "localhost"\nport = 8080\n' | ./build/config_convert -o out.json
 
 # Handle null values when converting YAML/JSON to TOML or libconfig
 printf 'a: 1\nb: null\n' | ./build/config_convert -t toml --null-policy skip
