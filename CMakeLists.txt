@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.0)
 
-project(config VERSION 0.4.1 LANGUAGES CXX)
+project(config VERSION 0.4.2 LANGUAGES CXX)
 
 if (PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 23)
@@ -118,8 +118,18 @@ option(CONFIG_BUILD_TESTS "Build unit tests for config library" ${PROJECT_IS_TOP
 option(CONFIG_BUILD_PYTHON "Build Python module (config_cpp) via pybind11" ${PROJECT_IS_TOP_LEVEL})
 
 if (CONFIG_BUILD_TOOLS)
+    include(FetchContent)
+    FetchContent_Declare(
+        argy
+        GIT_REPOSITORY https://github.com/mshenoda/argy.git
+        GIT_TAG        v0.6.0
+        GIT_SHALLOW    TRUE
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(argy)
+
     add_executable(config_convert tools/config_convert.cpp)
-    target_link_libraries(config_convert PRIVATE config::config)
+    target_link_libraries(config_convert PRIVATE config::config argy)
     if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(config_convert PRIVATE -Wall -Wextra -Wpedantic)
     endif()

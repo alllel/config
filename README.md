@@ -37,7 +37,7 @@ CMake options:
 - `CONFIG_WITH_YAML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable YAML support.
 - `CONFIG_WITH_LIBCONFIG` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable libconfig support.
 - `CONFIG_WITH_TOML` (`AUTO` | `ON` | `OFF`, default `AUTO`) — enable/require/disable TOML support.
-- `CONFIG_BUILD_TOOLS` (default `ON` when top-level, `OFF` when fetched) — builds the `config_convert` CLI tool.
+- `CONFIG_BUILD_TOOLS` (default `ON` when top-level, `OFF` when fetched) — builds the `config_convert` CLI tool (fetches `argy` via `FetchContent`).
 - `CONFIG_BUILD_TESTS` (default `ON` when top-level, `OFF` when fetched) — builds and registers unit tests.
 - `CONFIG_BUILD_PYTHON` (default `ON` when top-level, `OFF` when fetched) — builds the `config_cpp` Python module via `pybind11` (`FetchContent`).
 
